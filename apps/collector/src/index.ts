@@ -11,12 +11,29 @@
 // ---------------------------------------------------------------------------
 
 import { sweep } from './collect.js';
+import { writeHeartbeat, type Heartbeat } from './heartbeat.js';
 
 const INTERVAL_MS = Number(process.env['HOURS_COLLECT_INTERVAL_MS'] ?? 10 * 60 * 1000);
 // First sweep reaches back a week so a fresh install has something to show.
 const FIRST_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 
 let stopping = false;
+
+// Liveness for `hours doctor`. Best-effort: failing to write it must never
+// cost a sweep.
+const beat: Heartbeat = {
+  pid: process.pid,
+  startedAt: new Date().toISOString(),
+  intervalMs: INTERVAL_MS,
+};
+
+function pulse(): void {
+  try {
+    writeHeartbeat(beat);
+  } catch {
+    // unwritable state dir — doctor will report the collector as down
+  }
+}
 
 function log(message: string): void {
   console.log(`[${new Date().toISOString()}] ${message}`);
@@ -35,15 +52,23 @@ async function runOnce(lookbackMs: number): Promise<void> {
       `swept ${result.scanned} signals, ${result.recorded} new${detail ? ` (${detail})` : ''}${spans}${tasks}`,
     );
     for (const w of result.warnings) log(`  warning: ${w}`);
+    beat.lastSweepOk = true;
+    delete beat.lastSweepError;
   } catch (err) {
     // Never exit on a failed sweep — a transient git lock or a mid-write
     // transcript must not take the daemon down for the rest of the day.
-    log(`sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+    const message = err instanceof Error ? err.message : String(err);
+    log(`sweep failed: ${message}`);
+    beat.lastSweepOk = false;
+    beat.lastSweepError = message;
   }
+  beat.lastSweepAt = new Date().toISOString();
+  pulse();
 }
 
 async function main(): Promise<void> {
   log(`collector starting, sweeping every ${Math.round(INTERVAL_MS / 60000)} min`);
+  pulse();
   await runOnce(FIRST_LOOKBACK_MS);
 
   // Overlap the lookback with the interval so a sweep that starts late cannot

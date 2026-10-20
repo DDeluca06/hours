@@ -79,7 +79,7 @@ function fileExists(path: string): Promise<boolean> {
  *
  * OpenCode's database is routinely synced or restored between machines, and the
  * paths inside it are absolute. The real data this was built against is full of
- * `/home/demitridmili/...` on a box whose home is `/home/mili` — without this,
+ * `/home/someone/...` on a box whose home is `/home/me` — without this,
  * every one of those sessions lands unattributed and has to be assigned by hand
  * during review.
  *

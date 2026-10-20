@@ -11,13 +11,13 @@ record its own time as it goes.
 Per-project, from inside whichever repo you want it available in:
 
 ```bash
-claude mcp add hours -- pnpm --dir /home/mili/Projects/hours mcp
+claude mcp add hours -- pnpm --dir ~/Projects/hours mcp
 ```
 
 Or globally, for every session on this machine:
 
 ```bash
-claude mcp add --scope user hours -- pnpm --dir /home/mili/Projects/hours mcp
+claude mcp add --scope user hours -- pnpm --dir ~/Projects/hours mcp
 ```
 
 Verify with `claude mcp list`, then `/mcp` inside a session.
@@ -30,7 +30,7 @@ OpenCode has no add command — the server goes in the `mcp` block of
 ```json
 "hours": {
   "type": "local",
-  "command": ["pnpm", "--dir", "/home/mili/Projects/hours", "mcp"],
+  "command": ["pnpm", "--dir", "~/Projects/hours", "mcp"],
   "enabled": true
 }
 ```
@@ -75,6 +75,10 @@ Because the server reads `HOURS_PERSON` and the credentials from `hours/.env`, t
 be filled in before `log_time` or `push_to_sheet` will work — the server starts fine without
 it, but those tools return an explanatory error rather than guessing your name.
 
+The finance tools (`money_*`, `tax_estimate`, `budget_summary`) read the self-hosted
+`money-map` dashboard through `MONEY_MAP_URL` / `MONEY_MAP_USER` / `MONEY_MAP_PASSWORD`, and
+taxpayer facts from `hours.config.json`'s `"tax"` block. See [money.md](money.md).
+
 ## Tools
 
 | Tool | Writes | What |
@@ -84,6 +88,14 @@ it, but those tools return an explanatory error rather than guessing your name.
 | `get_day` | — | Entries for a day, totals, validation warnings, timer state |
 | `sheet_summary` | — | What the spreadsheet tab already says |
 | `invoice_summary` | — | Billable hours and pay for a month at the flat rate: ours, everyone else's, and the total |
+| `money_accounts` | — | Balances across the accounts linked in money-map |
+| `money_cashflow` | — | Income / expenses / reimbursements / net, month by month |
+| `money_spending` | — | Spending by category, optionally scoped to one month |
+| `money_recurring` | — | Subscriptions and bills, with monthly and yearly totals |
+| `money_transactions` | — | Recent transactions |
+| `money_uncategorized` | — | The uncategorized cleanup worklist |
+| `tax_estimate` | — | Estimated federal + PA + Philadelphia tax on self-employment income |
+| `budget_summary` | — | Earned vs spent for a month, after the estimated tax |
 | `task_hours` | local | Whether a task has hours — OpenProject's side and the local sheet's, reported separately, never summed |
 | `log_time` | local | Record time already spent as a draft; taskId attaches it to an OpenProject work package |
 | `start_timer` | local | Begin timing; taskId attaches the result to an OpenProject work package |
@@ -139,6 +151,9 @@ first; the output is the literal cells that would land in the sheet.
 - "Log 45m of data model work on task #136" → `log_time` with `taskId`
 - "How many hours does the North10AI tab have for me?" → `sheet_summary`
 - "What are we owed for August, and how much of the month is ours?" → `invoice_summary`
+- "Am I earning more than I'm spending this month?" → `budget_summary`
+- "What are my subscriptions costing me a month?" → `money_recurring`
+- "How much should I set aside for taxes this year?" → `tax_estimate`
 - "Does task #136 already have hours on it?" → `task_hours`
 - "Approve today and show me what would go to the sheet" → `approve_day`, then
   `push_to_sheet` with `confirm: false`

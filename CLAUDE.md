@@ -33,7 +33,7 @@ passed to `PrismaClient` (runtime), **not** in the schema's `datasource` block. 
 ```bash
 pnpm install
 pnpm db:generate && pnpm db:push     # from the repo root
-pnpm test                            # 328 tests
+pnpm test                            # 461 tests
 pnpm -r typecheck
 pnpm lint
 
@@ -51,11 +51,25 @@ Run a single test file: `pnpm exec vitest run packages/core/src/overlaps.test.ts
 ```
 apps/cli ──┐
 apps/mcp-server ──┼──► apps/collector ──► packages/db ──► SQLite
-           └──► connectors/google-sheets ──► Google Sheets
+           ├──► connectors/google-sheets ──► Google Sheets (append + void)
+           ├──► connectors/openproject   ──► OpenProject API (tasks, time entries)
+           └──► connectors/money-map     ──► money-map dashboard (GET-only, cents)
                         │
                  packages/core  (pure domain logic, no I/O)
                  packages/config
 ```
+
+`connectors/money-map` is read-only finance data behind the `money_*`, `tax_estimate` and
+`budget_summary` tools; its credentials are env-only (`MONEY_MAP_*` in `.env`), never
+`hours.config.json`. The tax and invoice arithmetic lives in `packages/core` (`tax.ts`,
+`invoice.ts`), not in the connector.
+
+The collector runs continuously as a systemd user unit (`deploy/hours-collector.service`).
+If it isn't running, evidence sits un-swept until someone runs `hours reconstruct`.
+
+Deeper docs: `docs/inference.md` (block rules), `docs/harnesses.md` (adding a signal source),
+`docs/tasks.md` (WP attribution), `docs/mcp.md`, `docs/money.md`, `docs/operations.md`, and
+the `private/findings-*.md` (local-only, gitignored) incident write-ups that explain several invariants below.
 
 `packages/core` has no I/O and no dependencies on the other packages. Inference, taxonomy,
 duration parsing, and validation all live there and are unit-testable in isolation. Keep it
@@ -90,8 +104,28 @@ These are load-bearing. Breaking one is a correctness bug, not a style question.
 3. **Attributed work is arbitrated before unattributed work**, and unattributed blocks are
    clipped against what attributed blocks claimed. Otherwise a long session in an unwatched
    directory crowds out a real commit and that time disappears.
-4. **Status moves one direction only**: `draft → approved → pushed`. A pushed entry is
-   immutable locally.
+4. **Status moves one direction only**: `draft → approved → pushed`, plus one narrow escape
+   hatch, `pushed → voided`, reachable only from `pushed` and nowhere else. A pushed entry is
+   otherwise immutable locally; `voided` exists so a mistaken or duplicate row that already made
+   it into the shared sheet can be struck without touching the row (`edit_entry`/`deleteEntry`
+   already cover a draft/approved mistake). The voided row keeps its `voidReason` and optional
+   `supersededBy` as an audit trail — it is never deleted or edited further — and is excluded
+   from every total, sanity-limit warning, and overlap check `validateEntries` runs. On the sheet,
+   voiding is the one operator-authorized exception to append-only (invariant 7): `void_entry`
+   edits the entry's own row in place via `voidRowInPlace`, zeroing its Hours cell and prefixing
+   its Notes cell with `[VOIDED — <reason>]` ahead of the original text, found through the
+   entry's own stored `sheetRange` — never a row matched by content, and never an insert, delete,
+   or reorder, so no other row's position shifts. `VoidLog` records every attempt (successful or
+   not), mirroring `PushLog`. An earlier notes-only design (a separate zero-hour correction row,
+   leaving the original row's Hours untouched) was tried first and rejected — it left the sheet's
+   own pivot totals wrong until a human did the arithmetic by hand, which defeated the point. See
+   `private/findings-2026-09-17.md` (untracked, local only) for the incident that motivated this.
+
+   Second narrow exception, also operator-authorized: `attachTaskToPushed` sets `taskId` on a
+   `pushed` entry that has none — only that field, only from null, never re-pointing an
+   existing task. The sheet has no task column, so the sheet and store cannot disagree; it
+   exists because a task-less push logs nothing to OpenProject and the minutes would otherwise
+   be unreachable. `attach_task` / `hours attach` then run `syncOpenProjectTime` for it.
 5. **Only `Activity` values from the sheet's taxonomy are ever written.** Anything else breaks
    the pivot tables sitting to the right of the data on every tab. `validateEntries` treats
    this as an error, not a warning. Shrinking `ACTIVITIES` therefore needs a compatibility
@@ -101,7 +135,9 @@ These are load-bearing. Breaking one is a correctness bug, not a style question.
    history, not typos.
 6. **Appends are bounded to the tab's data columns.** `discoverLayout` computes `dataWidth`
    precisely so `values.append` cannot treat a pivot table as part of the table to extend.
-7. **The sheet is append-only.** No updates, no deletes — other people's rows live there.
+7. **The sheet is append-only.** No updates, no deletes — other people's rows live there. The one
+   exception is `void_entry` (invariant 4), and even that touches only the two cells (Hours,
+   Notes) of the entry's own row, by its own `sheetRange`, never anyone else's.
 8. **Several processes share the store.** The CLI, Claude Code's MCP server, OpenCode's, and
    the collector daemon all write to one SQLite file, so no invariant may rest on a
    read-then-write pair in a single process. One open timer *per project* is a unique index

@@ -36,6 +36,7 @@ const STATUS_MARK: Record<Entry['status'], string> = {
   draft: '·',
   approved: '✓',
   pushed: '↗',
+  voided: '✗',
 };
 
 /** Visible width, ignoring the ANSI escapes so columns still line up. */

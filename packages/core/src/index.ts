@@ -7,3 +7,5 @@ export * from './entries.js';
 export * from './notes.js';
 export * from './taskrefs.js';
 export * from './invoice.js';
+export * from './tax.js';
+export * from './coverage.js';
