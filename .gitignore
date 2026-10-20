@@ -21,3 +21,7 @@ collector.log
 # Beads / Dolt files (added by bd init)
 .dolt/
 .beads-credential-key
+
+# Local-only: incident write-ups with real billing data, and DB backups.
+/private/
+hours.db.*
