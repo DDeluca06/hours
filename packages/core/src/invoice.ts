@@ -105,6 +105,196 @@ export function billableHours(minutes: number): number {
   return Math.round((minutes / 60) * 100) / 100;
 }
 
+// ---------------------------------------------------------------------------
+// Invoice periods.
+//
+// Two cadences actually get billed: a full calendar month, or a semi-monthly
+// half (1st–15th, 16th–end of month). Both resolve from the same `YYYY-MM`
+// the rest of this module already takes, so a caller never juggles a second
+// date format just to say "the first half of August".
+// ---------------------------------------------------------------------------
+
+export type InvoicePeriodKind = 'monthly' | 'first-half' | 'second-half';
+
+export interface InvoicePeriod {
+  kind: InvoicePeriodKind;
+  year: number;
+  /** 1-12. */
+  month: number;
+  startDay: number;
+  /** Inclusive. */
+  endDay: number;
+  /** Human label for the invoice header, e.g. "August 2026" or "August 1-15, 2026". */
+  label: string;
+  /** Title-case month name for the "MONTH OF:" line, e.g. "August". */
+  monthLabel: string;
+  /**
+   * The date an invoice for this period is issued, matching the team's prior
+   * invoices: a first-half invoice goes out the same day the half ends (the
+   * 15th); a monthly or second-half invoice — both of which close out a full
+   * month — goes out the 1st of the following month.
+   */
+  issueDateLabel: string;
+}
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+/** Day-of-month count via the "day 0 of next month" trick — leap years included for free. */
+function daysInMonth(year: number, month: number): number {
+  return new Date(year, month, 0).getDate();
+}
+
+/** 1 → "1st", 2 → "2nd", 3 → "3rd", 4 → "4th", 11-13 → "th" even though they end in 1/2/3. */
+function ordinal(n: number): string {
+  const rem100 = n % 100;
+  if (rem100 >= 11 && rem100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1: return `${n}st`;
+    case 2: return `${n}nd`;
+    case 3: return `${n}rd`;
+    default: return `${n}th`;
+  }
+}
+
+/** "APRIL 15th, 2026" — month uppercase, day as an ordinal, matching the prior invoices' header style. */
+function issueDateLabel(year: number, month: number, day: number): string {
+  const name = MONTH_NAMES[month - 1];
+  return `${name?.toUpperCase()} ${ordinal(day)}, ${year}`;
+}
+
+/** `"2026-08"` + a cadence → the concrete day range and display label an invoice needs. */
+export function resolveInvoicePeriod(month: string, kind: InvoicePeriodKind = 'monthly'): InvoicePeriod {
+  const m = /^(\d{4})-(\d{2})$/.exec(month.trim());
+  if (!m) throw new Error(`${month} is not a YYYY-MM month`);
+  const year = Number(m[1]);
+  const mon = Number(m[2]);
+  const last = daysInMonth(year, mon);
+  const name = MONTH_NAMES[mon - 1];
+  const monthLabel = name ?? '';
+
+  // The 1st of the following month, year rolling over out of December —
+  // shared by 'monthly' and 'second-half', both of which close out a month.
+  const nextMonthIssue = mon === 12 ? issueDateLabel(year + 1, 1, 1) : issueDateLabel(year, mon + 1, 1);
+
+  if (kind === 'first-half') {
+    return {
+      kind, year, month: mon, startDay: 1, endDay: 15,
+      label: `${name} 1-15, ${year}`, monthLabel,
+      issueDateLabel: issueDateLabel(year, mon, 15),
+    };
+  }
+  if (kind === 'second-half') {
+    return {
+      kind, year, month: mon, startDay: 16, endDay: last,
+      label: `${name} 16-${last}, ${year}`, monthLabel,
+      issueDateLabel: nextMonthIssue,
+    };
+  }
+  return {
+    kind, year, month: mon, startDay: 1, endDay: last,
+    label: `${name} ${year}`, monthLabel,
+    issueDateLabel: nextMonthIssue,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Task invoice — the billing document itself.
+//
+// `computeInvoice` above reports what the whole team logged; this reports one
+// person's hours broken into the line items an actual invoice bills at: one
+// row per (project, activity) — "North10 Development", "Internal Data Model"
+// — not a per-person total. Kept separate from `computeInvoice` rather than
+// folded in because the two answer different questions (team split vs. one
+// person's billable tasks) and share only the rate math.
+// ---------------------------------------------------------------------------
+
+/** One row of billable time carrying the activity an invoice line groups by. */
+export interface BillableTaskRow {
+  person: string;
+  /** Null is an unparsable Hours cell. Counted nowhere, reported separately. */
+  minutes: number | null;
+  activity: string;
+}
+
+export interface InvoiceProjectTaskInput {
+  key: string;
+  /** Display label used in the TASK column, e.g. "North10". */
+  label: string;
+  rows: readonly BillableTaskRow[];
+}
+
+export interface TaskInvoiceInput {
+  /** Whose hours to bill. Matched case-insensitively. */
+  person: string;
+  rateUsdPerHour: number;
+  projects: readonly InvoiceProjectTaskInput[];
+}
+
+export interface TaskLine {
+  /** "<project label> <activity>", the invoice's TASK column. */
+  label: string;
+  minutes: number;
+  amountCents: number;
+}
+
+export interface TaskInvoice {
+  person: string;
+  rateUsdPerHour: number;
+  totalMinutes: number;
+  totalAmountCents: number;
+  /** Rows for the invoiced person whose Hours cell could not be read. */
+  unparsedRows: number;
+  /**
+   * One line per (project, activity) that has minutes. Project order matches
+   * the input; activities within a project are in first-seen order — the same
+   * grouping a real invoice uses, not an alphabetical resort.
+   */
+  lines: TaskLine[];
+}
+
+/**
+ * Fold one person's rows into invoice line items.
+ *
+ * Every line's money is its own minutes at the rate, and the total is the sum
+ * of the lines — same discipline as `computeInvoice`, for the same reason: an
+ * invoice whose total disagrees with its own rows is the one thing guaranteed
+ * to get it sent back.
+ */
+export function computeTaskInvoice(input: TaskInvoiceInput): TaskInvoice {
+  const who = input.person.trim().toLowerCase();
+  const rate = input.rateUsdPerHour;
+  const lines: TaskLine[] = [];
+  let unparsedRows = 0;
+
+  for (const project of input.projects) {
+    const activities = new Map<string, number>();
+    for (const row of project.rows) {
+      if (row.person.trim().toLowerCase() !== who) continue;
+      if (row.minutes === null) {
+        unparsedRows += 1;
+        continue;
+      }
+      const activity = row.activity.trim() || '(uncategorized)';
+      activities.set(activity, (activities.get(activity) ?? 0) + row.minutes);
+    }
+    for (const [activity, minutes] of activities) {
+      lines.push({ label: `${project.label} ${activity}`, minutes, amountCents: amountCents(minutes, rate) });
+    }
+  }
+
+  return {
+    person: input.person.trim(),
+    rateUsdPerHour: rate,
+    totalMinutes: lines.reduce((s, l) => s + l.minutes, 0),
+    totalAmountCents: lines.reduce((s, l) => s + l.amountCents, 0),
+    unparsedRows,
+    lines,
+  };
+}
+
 function foldPeople(rows: readonly BillableRow[]): {
   people: Map<string, { label: string; minutes: number }>;
   unparsedRows: number;
