@@ -33,6 +33,8 @@ function toStored(r: {
   taskId: string | null;
   sheetRange: string | null;
   pushedAt: Date | null;
+  voidReason: string | null;
+  supersededBy: string | null;
 }): StoredEntry {
   return {
     id: r.id,
@@ -54,6 +56,8 @@ function toStored(r: {
     ...(r.provenance ? { provenance: r.provenance } : {}),
     ...(r.signalIdsJson ? { signalIds: JSON.parse(r.signalIdsJson) as string[] } : {}),
     ...(r.taskId ? { taskId: r.taskId } : {}),
+    ...(r.voidReason ? { voidReason: r.voidReason } : {}),
+    ...(r.supersededBy ? { supersededBy: r.supersededBy } : {}),
     sheetRange: r.sheetRange,
     pushedAt: r.pushedAt,
   };
@@ -151,6 +155,9 @@ export async function updateEntry(id: string, patch: EntryPatch): Promise<Stored
       `entry ${id} is already in the sheet — edit the sheet row directly, or the two will disagree`,
     );
   }
+  if (existing.status === 'voided') {
+    throw new Error(`entry ${id} is voided — it is kept only as an audit trail and cannot be edited`);
+  }
   if (isLeaseLive(existing.pushLeaseAt)) {
     throw new Error(
       `entry ${id} is being pushed right now — the cells were already built from it, so an edit would not reach the sheet. Try again in a moment.`,
@@ -178,6 +185,33 @@ export async function updateEntry(id: string, patch: EntryPatch): Promise<Stored
   }
   const row = await prisma.entry.findUniqueOrThrow({ where: { id } });
   return toStored(row);
+}
+
+/**
+ * Attach a work package to a *pushed* entry that has none.
+ *
+ * The one local edit a pushed entry accepts, and deliberately narrow: only
+ * `taskId`, only when it is currently null, and only on `pushed` (a draft or
+ * approved entry goes through `updateEntry`). The sheet row has no task column,
+ * so nothing here can make the sheet and the store disagree — what it unlocks is
+ * the OpenProject time entry, which `syncOpenProjectTime` writes afterwards.
+ * Re-pointing an entry that already has a task would rewrite what a time entry
+ * was logged against, so that stays refused.
+ */
+export async function attachTaskToPushed(id: string, taskId: string): Promise<StoredEntry> {
+  const existing = await prisma.entry.findUnique({ where: { id } });
+  if (!existing) throw new Error(`no entry ${id}`);
+  if (existing.status !== 'pushed') {
+    throw new Error(`entry ${id} is ${existing.status}, not pushed — use an ordinary edit`);
+  }
+  if (existing.taskId !== null) {
+    throw new Error(`entry ${id} is already attached to #${existing.taskId} and will not be re-pointed`);
+  }
+  const { count } = await withBusyRetry(() =>
+    prisma.entry.updateMany({ where: { id, status: 'pushed', taskId: null }, data: { taskId } }),
+  );
+  if (count === 0) throw new Error(`entry ${id} changed underneath the attach — re-read it and try again`);
+  return toStored(await prisma.entry.findUniqueOrThrow({ where: { id } }));
 }
 
 export async function approveEntries(ids: readonly string[]): Promise<number> {
@@ -329,6 +363,69 @@ export async function markPushed(
 }
 
 /**
+ * Strike a pushed entry: `pushed → voided`, the only transition into or out of
+ * `pushed` that exists locally. The row is never deleted or edited further —
+ * it stays exactly as it was pushed, just excluded from totals, warnings, and
+ * future sums (see `validateEntries`). A draft or approved entry should be
+ * fixed with `updateEntry`/`deleteEntry` instead; voiding is only for
+ * something that already made it into the shared sheet.
+ *
+ * Conditional on `status: 'pushed'`, same shape as `markPushed`: a race with
+ * another process voiding (or re-pushing, though nothing re-pushes a pushed
+ * entry) the same row loses cleanly instead of double-applying.
+ */
+export async function voidEntry(
+  id: string,
+  opts: { voidReason: string; supersededBy?: string },
+): Promise<StoredEntry> {
+  if (!opts.voidReason.trim()) {
+    throw new Error('voidReason is required — a void with no reason is not an audit trail');
+  }
+  const existing = await prisma.entry.findUnique({ where: { id } });
+  if (!existing) throw new Error(`no entry ${id}`);
+  if (existing.status !== 'pushed') {
+    throw new Error(
+      `entry ${id} is ${existing.status}, not pushed — only a pushed entry can be voided ` +
+        '(a draft or approved entry can just be edited or deleted)',
+    );
+  }
+
+  const { count } = await withBusyRetry(() =>
+    prisma.entry.updateMany({
+      where: { id, status: 'pushed' },
+      data: { status: 'voided', voidReason: opts.voidReason, supersededBy: opts.supersededBy ?? null },
+    }),
+  );
+  if (count === 0) {
+    throw new Error(`entry ${id} changed underneath the void — re-read it and try again`);
+  }
+  const row = await prisma.entry.findUniqueOrThrow({ where: { id } });
+  return toStored(row);
+}
+
+export async function logVoid(args: {
+  entryId: string;
+  voidReason: string;
+  supersededBy?: string;
+  sheetRange?: string;
+  ok: boolean;
+  error?: string;
+}): Promise<void> {
+  await withBusyRetry(() =>
+    prisma.voidLog.create({
+      data: {
+        entryId: args.entryId,
+        voidReason: args.voidReason,
+        supersededBy: args.supersededBy ?? null,
+        sheetRange: args.sheetRange ?? null,
+        ok: args.ok,
+        error: args.error ?? null,
+      },
+    }),
+  );
+}
+
+/**
  * Delete a draft or approved entry, returning its signals to the pool.
  *
  * Releasing matters: without it, discarding a bad draft would also bury the
@@ -340,6 +437,9 @@ export async function deleteEntry(id: string): Promise<StoredEntry> {
   if (!existing) throw new Error(`no entry ${id}`);
   if (existing.status === 'pushed') {
     throw new Error(`entry ${id} is already in the sheet — delete the sheet row first`);
+  }
+  if (existing.status === 'voided') {
+    throw new Error(`entry ${id} is voided — it is kept only as an audit trail and cannot be deleted`);
   }
 
   // Deleting conditionally on the lease closes the window where a push has the

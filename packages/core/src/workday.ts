@@ -47,6 +47,22 @@ export function localDayKey(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+/**
+ * An instant for OpenProject's required `startTime`: the local wall-clock
+ * `minutesFromMidnight` on `day`, as a UTC ISO-8601 instant.
+ *
+ * OpenProject 17.8 rejects a time entry whose startTime is blank, and a naive
+ * local datetime string is read as UTC — so the offset must be explicit. The
+ * Date constructor applies the machine's zone, which is the user's, so
+ * `2026-09-30` + 10:45 comes back as `2026-09-30T14:45:00.000Z` in EDT.
+ */
+export function clockStartInstant(day: string, minutesFromMidnight: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const hours = Math.floor(minutesFromMidnight / 60);
+  const mins = minutesFromMidnight % 60;
+  return new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1, hours, mins, 0, 0).toISOString();
+}
+
 /** The sheet's Date column convention: "8/12" — no year, no leading zeros. */
 export function formatSheetDate(d: Date): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;

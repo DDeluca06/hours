@@ -19,8 +19,51 @@ function sig(time: string, over: Partial<Signal> = {}): Signal {
     projectKey: over.projectKey ?? 'north10',
     ...(over.subject !== undefined ? { subject: over.subject } : {}),
     ...(over.paths !== undefined ? { paths: over.paths } : {}),
+    ...(over.taskId !== undefined ? { taskId: over.taskId } : {}),
   };
 }
+
+describe('inferBlocks — work-package splitting', () => {
+  it('cuts a run where commits switch work package, instead of one block naming neither', () => {
+    const blocks = inferBlocks([
+      sig('9:30', { subject: 'feat: a #10' }),
+      sig('10:05', { subject: 'feat: b #11', sourceId: 's:b' }),
+    ]);
+    expect(blocks).toHaveLength(2);
+    expect(blocks.map((b) => b.refHint)).toEqual(['10', '11']);
+    expect(blocks.flatMap((b) => b.signalIds).sort()).toEqual(['s:9:30', 's:b']);
+  });
+
+  it('keeps one block when every ref agrees', () => {
+    const blocks = inferBlocks([
+      sig('9:30', { subject: 'feat: a #10' }),
+      sig('9:50', { subject: 'feat: b #10', sourceId: 's:b' }),
+    ]);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.refHint).toBe('10');
+  });
+
+  it('does not let a chat turn that mentions another ticket cut the run', () => {
+    const blocks = inferBlocks([
+      sig('9:30', { subject: 'feat: a #10' }),
+      sig('9:40', { kind: 'claude_session', subject: 'compare with #11', sourceId: 's:c' }),
+    ]);
+    expect(blocks).toHaveLength(1);
+    // The two refs disagree, so no hint — consensus will leave it task-less.
+    expect(blocks[0]?.refHint).toBeUndefined();
+  });
+
+  it('never bills more than the window when split runs overlap by lead-in', () => {
+    const blocks = inferBlocks([
+      sig('9:30', { subject: 'feat: a #10' }),
+      sig('9:45', { subject: 'feat: b #11', sourceId: 's:b' }),
+    ]);
+    const minutes = blocks.reduce((sum, b) => sum + b.minutes, 0);
+    const start = Math.min(...blocks.map((b) => b.startMin));
+    const end = Math.max(...blocks.map((b) => b.endMin));
+    expect(minutes).toBeLessThanOrEqual(end - start);
+  });
+});
 
 describe('inferBlocks', () => {
   it('gives a lone commit a real duration instead of a zero-length block', () => {

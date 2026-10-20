@@ -108,6 +108,15 @@ describe('validateEntries', () => {
     expect(validateEntries([entry()])).toEqual([]);
   });
 
+  it('is silent about a missing work package unless a task policy is set', () => {
+    expect(validateEntries([entry()])).toEqual([]);
+    const warn = validateEntries([entry()], { taskPolicy: 'warn' });
+    expect(warn).toHaveLength(1);
+    expect(warn[0]?.severity).toBe('warning');
+    expect(validateEntries([entry()], { taskPolicy: 'error' })[0]?.severity).toBe('error');
+    expect(validateEntries([entry({ taskId: '136' })], { taskPolicy: 'error' })).toEqual([]);
+  });
+
   it('errors on an activity outside the sheet taxonomy', () => {
     const issues = validateEntries([entry({ activity: 'Refactoring' as never })]);
     expect(issues.some((i) => i.severity === 'error')).toBe(true);
@@ -136,6 +145,30 @@ describe('validateEntries', () => {
     const issues = validateEntries([entry({ minutes: 37 })]);
     expect(issues.some((i) => /multiple of 15/.test(i.message))).toBe(true);
   });
+
+  // A voided entry keeps its row for the audit trail, but it must never move
+  // a total, trip the sanity limit, or count in an overlap — that's the whole
+  // point of voiding instead of deleting it.
+  it('excludes voided entries from totals, sanity limits, and overlaps', () => {
+    const issues = validateEntries([
+      entry({ minutes: 9 * 60, status: 'voided', voidReason: 'duplicate' }),
+      entry({ minutes: 9 * 60 }),
+    ]);
+    expect(issues.some((i) => /sanity limit/.test(i.message))).toBe(false);
+
+    const overlapIssues = validateEntries([
+      entry({ status: 'voided', voidReason: 'duplicate' }),
+      entry({ activity: 'Project Management', ranges: [{ startMin: 600, endMin: 700 }] }),
+    ]);
+    expect(overlapIssues.some((i) => /overlap/.test(i.message))).toBe(false);
+  });
+
+  it('does not error on a voided entry with an off-taxonomy activity or non-positive duration', () => {
+    const issues = validateEntries([
+      entry({ status: 'voided', voidReason: 'dup', activity: 'Refactoring' as never, minutes: 0 }),
+    ]);
+    expect(issues).toEqual([]);
+  });
 });
 
 describe('resolveActivity', () => {
@@ -154,31 +187,31 @@ describe('resolveActivity', () => {
 });
 
 const watchedProjects = [
-  { key: 'north10', name: 'North10AI', sheetTab: 'North10AI', repoPaths: ['/home/mili/Projects/NorthAI'] },
+  { key: 'north10', name: 'North10AI', sheetTab: 'North10AI', repoPaths: ['/home/me/Projects/NorthAI'] },
   {
     key: 'lp',
     name: 'LP Internal AI',
     sheetTab: 'LP Internal AI',
-    repoPaths: ['/home/mili/Projects/lp-internal-ai-v1'],
+    repoPaths: ['/home/me/Projects/lp-internal-ai-v1'],
   },
 ];
 
 describe('projectForPath', () => {
   it('maps watched repos to their tabs', () => {
-    expect(projectForPath('/home/mili/Projects/NorthAI/apps/hq/page.tsx', watchedProjects)?.sheetTab).toBe(
+    expect(projectForPath('/home/me/Projects/NorthAI/apps/hq/page.tsx', watchedProjects)?.sheetTab).toBe(
       'North10AI',
     );
     expect(
-      projectForPath('/home/mili/Projects/lp-internal-ai-v1/packages/db', watchedProjects)?.sheetTab,
+      projectForPath('/home/me/Projects/lp-internal-ai-v1/packages/db', watchedProjects)?.sheetTab,
     ).toBe('LP Internal AI');
   });
 
   it('returns null outside a watched repo rather than guessing a project', () => {
-    expect(projectForPath('/home/mili/Projects/BESMTools', watchedProjects)).toBeNull();
+    expect(projectForPath('/home/me/Projects/BESMTools', watchedProjects)).toBeNull();
   });
 
   it('returns null with an empty registry, the config-free default', () => {
-    expect(projectForPath('/home/mili/Projects/NorthAI/apps/hq/page.tsx')).toBeNull();
+    expect(projectForPath('/home/me/Projects/NorthAI/apps/hq/page.tsx')).toBeNull();
   });
 });
 

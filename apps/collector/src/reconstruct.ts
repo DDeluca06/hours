@@ -18,6 +18,7 @@ import {
   inferBlocks,
   localDayKey,
   signalTaskRef,
+  type DroppedRun,
   type Entry,
   type InferredBlock,
 } from '@hours/core';
@@ -29,6 +30,12 @@ export interface ReconstructResult {
   /** Blocks that could not be attributed to a project — need your input. */
   unattributed: InferredBlock[];
   signalsRead: number;
+  /**
+   * Runs inference discarded rather than drafted — outside the workday or under
+   * the minimum block. Counted so the loss is visible; their signals stay
+   * unconsumed, so widening the policy picks them up on the next run.
+   */
+  dropped: DroppedRun[];
 }
 
 export interface ReconstructOptions {
@@ -49,9 +56,11 @@ export async function reconstruct(opts: ReconstructOptions = {}): Promise<Recons
   }
 
   const signals = await loadSignals({ day, unconsumedOnly: true });
+  const dropped: DroppedRun[] = [];
   const blocks = inferBlocks(signals, {
     policy: cfg.workday,
     allowOutsideWorkday: cfg.allowOutsideWorkday,
+    onDrop: (d) => dropped.push(d),
   });
 
   // Task attribution: a block carries a task only when its signals *agree* on
@@ -88,7 +97,7 @@ export async function reconstruct(opts: ReconstructOptions = {}): Promise<Recons
   }
 
   if (opts.dryRun) {
-    return { day, created: [], unattributed, signalsRead: signals.length };
+    return { day, created: [], unattributed, signalsRead: signals.length, dropped };
   }
 
   const entries: Entry[] = attributed.map((b) =>
@@ -100,5 +109,5 @@ export async function reconstruct(opts: ReconstructOptions = {}): Promise<Recons
   // block's signals stay in the pool so assigning a project later still works.
   await consumeSignals(attributed.flatMap((b) => b.signalIds));
 
-  return { day, created, unattributed, signalsRead: signals.length };
+  return { day, created, unattributed, signalsRead: signals.length, dropped };
 }

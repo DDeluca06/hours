@@ -226,6 +226,65 @@ export async function startTimer(args: {
   }
 }
 
+export interface EnsuredTimer {
+  timer: OpenTimer;
+  /** False when a timer on this project was already running and was left alone. */
+  created: boolean;
+  /** Timers on other projects that were already running (see StartedTimer). */
+  concurrent: OpenTimer[];
+}
+
+/**
+ * Start a timer on a project only if none is running there. Never replaces.
+ *
+ * `startTimer` stops and discards the same project's open timer, which is right
+ * for a person who typed `start` but wrong for a hook that fires on every
+ * session: a second Claude session in the same repo must not throw away the
+ * first one's afternoon. The check and the create share one transaction, and
+ * the unique index on `openKey` settles a race between two such hooks — the
+ * loser reads the winner's timer back instead of failing.
+ */
+export async function ensureTimer(args: {
+  projectKey: string;
+  activity?: string;
+  note?: string;
+  taskId?: string;
+  at?: Date;
+}): Promise<EnsuredTimer> {
+  const at = args.at ?? new Date();
+  try {
+    return await withBusyRetry(() =>
+      prisma.$transaction(async (tx) => {
+        const all = await readOpenTimers(tx);
+        const existing = all.find((t) => t.projectKey === args.projectKey);
+        const others = all.filter((t) => t.projectKey !== args.projectKey);
+        if (existing) return { timer: existing, created: false, concurrent: others };
+        const row = await tx.timer.create({
+          data: {
+            projectKey: args.projectKey,
+            activity: args.activity ?? null,
+            note: args.note ?? null,
+            taskId: args.taskId ?? null,
+            startedAt: at,
+            openKey: args.projectKey,
+          },
+        });
+        return { timer: toOpen(row), created: true, concurrent: others };
+      }, TX_OPTIONS),
+    );
+  } catch (err) {
+    if (!isUniqueViolation(err)) throw err;
+    const all = await readOpenTimers(prisma);
+    const winner = all.find((t) => t.projectKey === args.projectKey);
+    if (!winner) throw err;
+    return {
+      timer: winner,
+      created: false,
+      concurrent: all.filter((t) => t.projectKey !== args.projectKey),
+    };
+  }
+}
+
 /** Discard one open timer without producing an entry. Targets like `stop`. */
 export async function cancelTimer(args: { projectKey?: string } = {}): Promise<OpenTimer | null> {
   const all = await readOpenTimers(prisma);

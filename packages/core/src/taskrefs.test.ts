@@ -43,7 +43,63 @@ describe('parseTaskRefs', () => {
   });
 });
 
-describe('taskRefFromBranch', () => {
+describe('parseTaskRefs — broadened shapes', () => {
+  it('reads WP spellings', () => {
+    expect(parseTaskRefs('WP-136 matcher')).toEqual(['136']);
+    expect(parseTaskRefs('wp 136')).toEqual(['136']);
+    expect(parseTaskRefs('OP#136')).toEqual(['136']);
+    expect(parseTaskRefs('WP#136')).toEqual(['136']);
+  });
+
+  it('reads "Fixes: 136" and past-tense keywords', () => {
+    expect(parseTaskRefs('Fixes: 136')).toEqual(['136']);
+    expect(parseTaskRefs('closed 136')).toEqual(['136']);
+    expect(parseTaskRefs('Resolved #136')).toEqual(['136']);
+  });
+
+  it('reads an OpenProject work-package URL', () => {
+    expect(parseTaskRefs('see https://op.example.com/work_packages/136/activity')).toEqual(['136']);
+  });
+
+  it('reads refs in a multi-line body', () => {
+    expect(parseTaskRefs('subject\n\nbody line\nFixes: 136')).toEqual(['136']);
+  });
+
+  it('ignores a trailing squash-merge suffix on the first line', () => {
+    expect(parseTaskRefs('feat: add thing (#45)')).toEqual([]);
+    expect(parseTaskRefs('feat: add thing #136 (#45)')).toEqual(['136']);
+  });
+
+  it('ignores owner/repo#N references', () => {
+    expect(parseTaskRefs('thing (owner/repo#12, open)')).toEqual([]);
+    expect(parseTaskRefs('thing (reviewed Some-Org/my.repo#12)')).toEqual([]);
+    expect(parseTaskRefs('#136 thing (owner/repo#12, open)')).toEqual(['136']);
+  });
+});
+
+describe('taskRefFromBranch — prefixes', () => {
+  it.each(['feat', 'bugfix', 'task', 'user/kristian', 'kristian', 'refactor'])(
+    'strips the "%s/" prefix',
+    (prefix) => {
+      expect(taskRefFromBranch(`${prefix}/136-matcher`)).toBe('136');
+    },
+  );
+
+  it('reads wp- prefixed and bare-number branches', () => {
+    expect(taskRefFromBranch('wp-136-matcher')).toBe('136');
+    expect(taskRefFromBranch('WP136-x')).toBe('136');
+    expect(taskRefFromBranch('136')).toBe('136');
+    expect(taskRefFromBranch('switched to 136')).toBe('136');
+  });
+
+  it('still refuses release/year and words without a number', () => {
+    expect(taskRefFromBranch('release/2026-01')).toBeNull();
+    expect(taskRefFromBranch('feature/login-v2')).toBeNull();
+    expect(taskRefFromBranch('origin/main')).toBeNull();
+  });
+});
+
+describe('taskRefFromBranch — original forms', () => {
   it('reads the raw branch form', () => {
     expect(taskRefFromBranch('136-matcher')).toBe('136');
   });
@@ -96,6 +152,19 @@ describe('signalTaskRef', () => {
   it('parses claude_session subjects, including empty ones', () => {
     expect(signalTaskRef({ kind: 'claude_session', subject: 'worked on #136' })).toBe('136');
     expect(signalTaskRef({ kind: 'claude_session', subject: '' })).toBeNull();
+  });
+
+  it('parses opencode_session subjects', () => {
+    expect(signalTaskRef({ kind: 'opencode_session', subject: 'work on WP-136' })).toBe('136');
+  });
+
+  it('prefers a collector-assigned taskId over the subject', () => {
+    expect(signalTaskRef({ kind: 'git_commit', subject: 'fix #1', taskId: '2' })).toBe('2');
+    expect(signalTaskRef({ kind: 'heartbeat', taskId: '2' })).toBe('2');
+  });
+
+  it('does not let a PR number vote', () => {
+    expect(signalTaskRef({ kind: 'github_pr', subject: 'tidy (owner/repo#12, open)' })).toBeNull();
   });
 
   it('returns null for kinds that never carry refs', () => {

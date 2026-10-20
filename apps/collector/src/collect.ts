@@ -15,6 +15,9 @@ import { collectSessionSignals } from './claude-sessions.js';
 import { collectOpenCodeSignals } from './opencode-sessions.js';
 import { collectEditorHistorySignals } from './editor-history.js';
 import { collectWakapiSignals, WakapiDayCache } from './wakapi-heartbeats.js';
+import { collectGitHubPrSignals } from './github-prs.js';
+import { collectWorkPackageSignals } from './openproject-activity.js';
+import { collectDiscoveredRepoSignals } from './repo-discovery.js';
 import { syncTasks } from './tasks.js';
 
 /**
@@ -169,6 +172,49 @@ export async function sweep(opts: SweepOptions = {}): Promise<SweepResult> {
       } catch (err) {
         warnings.push(`wakapi: ${err instanceof Error ? err.message : String(err)}`);
       }
+    }
+  }
+
+  // The deeper sweep (skill §1b): the sources below cover work the local
+  // harness/git signals miss — review-only PR activity, OpenProject task moves
+  // that left no commit, and commits in a repo no project claims. Each is
+  // wrapped on its own so a missing `gh`, a dead OpenProject, or an unreadable
+  // root costs one warning and nothing else.
+  if (harnesses.githubPrs) {
+    try {
+      const result = await collectGitHubPrSignals({ since, projects: cfg.projects });
+      all.push(...result.signals);
+      warnings.push(...result.warnings);
+      bySource['github_prs'] = result.signals.length;
+    } catch (err) {
+      warnings.push(`github prs: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (harnesses.openProjectActivity) {
+    try {
+      const result = await collectWorkPackageSignals({ since });
+      all.push(...result.signals);
+      warnings.push(...result.warnings);
+      bySource['op_work_package'] = result.signals.length;
+    } catch (err) {
+      warnings.push(`openproject activity: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (cfg.watchRoots.length > 0) {
+    try {
+      const result = await collectDiscoveredRepoSignals({
+        roots: cfg.watchRoots,
+        projects: cfg.projects,
+        since,
+        ...(opts.authorEmail !== undefined ? { authorEmail: opts.authorEmail } : {}),
+      });
+      all.push(...result.signals);
+      warnings.push(...result.warnings);
+      bySource['discovery'] = result.signals.length;
+    } catch (err) {
+      warnings.push(`repo discovery: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

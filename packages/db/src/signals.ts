@@ -47,6 +47,7 @@ export async function recordSignals(signals: readonly Signal[]): Promise<number>
     projectKey: s.projectKey,
     subject: s.subject ?? null,
     pathsJson: s.paths ? JSON.stringify(s.paths) : null,
+    taskId: s.taskId ?? null,
   }));
 
   try {
@@ -98,6 +99,7 @@ export async function loadSignals(q: SignalQuery = {}): Promise<Signal[]> {
     ...(r.until ? { until: r.until } : {}),
     ...(r.subject ? { subject: r.subject } : {}),
     ...(r.pathsJson ? { paths: JSON.parse(r.pathsJson) as string[] } : {}),
+    ...(r.taskId ? { taskId: r.taskId } : {}),
   }));
 }
 

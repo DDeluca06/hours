@@ -103,14 +103,19 @@ function errorDetail(text: string, statusText: string): string {
   try {
     const parsed = JSON.parse(text) as {
       message?: unknown;
-      _embedded?: { errors?: Array<{ message?: unknown }> };
+      _embedded?: { errors?: Array<{ message?: unknown }>; details?: { attribute?: unknown } };
     };
+    // A field-level violation arrives as a bare message ("can't be blank.")
+    // with the field name only in details.attribute — fold it back in so the
+    // error names the field instead of leaving the caller guessing.
+    const attribute = parsed._embedded?.details?.attribute;
+    const named = typeof attribute === 'string' && attribute ? `${attribute} ` : '';
     const embedded = parsed._embedded?.errors
       ?.map((e) => e.message)
       .filter((m): m is string => typeof m === 'string')
       .join('; ');
-    if (embedded) return embedded;
-    if (typeof parsed.message === 'string' && parsed.message) return parsed.message;
+    if (embedded) return `${named}${embedded}`;
+    if (typeof parsed.message === 'string' && parsed.message) return `${named}${parsed.message}`;
   } catch {
     // Non-JSON error body — fall through to the snippet.
   }
