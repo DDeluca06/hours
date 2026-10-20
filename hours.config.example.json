@@ -37,8 +37,11 @@
     "openCode": true,
     "editors": true,
     "wakapi": true,
+    "githubPrs": true,
+    "openProjectActivity": true,
     "maxSpanMin": 120
   },
+  "watchRoots": ["/absolute/path/to/Projects"],
   "openproject": {
     "projects": {
       "north10": "north10-ai",
@@ -46,5 +49,21 @@
       "ops": "internal-ops",
       "example-tool": "example-tool"
     }
+  },
+  "invoicing": {
+    "billedTo": {
+      "name": "Your Name",
+      "addressLines": ["123 Example Street", "City, ST 00000"],
+      "phone": "(000)-000-0000"
+    },
+    "outputDir": "invoices"
+  },
+  "tax": {
+    "filingStatus": "single",
+    "resident": true,
+    "businessExpensesUsd": 0,
+    "retirementUsd": 0,
+    "otherIncomeUsd": 0,
+    "philadelphiaLowIncome": false
   }
 }

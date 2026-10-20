@@ -13,10 +13,15 @@
     "@hours/collector": "workspace:*",
     "@hours/config": "workspace:*",
     "@hours/connector-google-sheets": "workspace:*",
+    "@hours/connector-money-map": "workspace:*",
     "@hours/connector-openproject": "workspace:*",
     "@hours/core": "workspace:*",
     "@hours/lib-db": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.0.0",
+    "pdfkit": "^0.20.2",
     "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/pdfkit": "^0.17.6"
   }
 }
