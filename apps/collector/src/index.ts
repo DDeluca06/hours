@@ -48,8 +48,9 @@ async function runOnce(lookbackMs: number): Promise<void> {
       .join(' ');
     const tasks = result.tasksSynced > 0 ? `, ${result.tasksSynced} tasks cached` : '';
     const spans = result.spansAdvanced > 0 ? `, ${result.spansAdvanced} spans extended` : '';
+    const evidence = result.taskEvidenceSet > 0 ? `, task evidence set: ${result.taskEvidenceSet}` : '';
     log(
-      `swept ${result.scanned} signals, ${result.recorded} new${detail ? ` (${detail})` : ''}${spans}${tasks}`,
+      `swept ${result.scanned} signals, ${result.recorded} new${detail ? ` (${detail})` : ''}${spans}${evidence}${tasks}`,
     );
     for (const w of result.warnings) log(`  warning: ${w}`);
     beat.lastSweepOk = true;

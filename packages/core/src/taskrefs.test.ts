@@ -164,6 +164,11 @@ describe('signalTaskRef', () => {
     expect(signalTaskRef({ kind: 'claude_session', subject: '' })).toBeNull();
   });
 
+  it('reads T3 thread titles and prefers explicit branch evidence', () => {
+    expect(signalTaskRef({ kind: 't3_run', subject: 'work on #136' })).toBe('136');
+    expect(signalTaskRef({ kind: 't3_run', subject: 'work on #136', taskId: '140' })).toBe('140');
+  });
+
   it('parses opencode_session subjects', () => {
     expect(signalTaskRef({ kind: 'opencode_session', subject: 'work on WP-136' })).toBe('136');
   });

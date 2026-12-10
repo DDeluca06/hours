@@ -488,6 +488,9 @@ export async function cmdCollect(args: ParsedArgs): Promise<void> {
   if (result.spansAdvanced > 0) {
     console.log(dim(`  measured spans extended: ${result.spansAdvanced}`));
   }
+  if (result.taskEvidenceSet > 0) {
+    console.log(dim(`  task evidence set: ${result.taskEvidenceSet}`));
+  }
   // Reported apart from the signal counts above — cached tasks are not evidence
   // of work, they are the registry the evidence gets attributed against.
   if (result.tasksSynced > 0) console.log(dim(`  openproject tasks cached: ${result.tasksSynced}`));

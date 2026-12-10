@@ -33,7 +33,7 @@ passed to `PrismaClient` (runtime), **not** in the schema's `datasource` block. 
 ```bash
 pnpm install
 pnpm db:generate && pnpm db:push     # from the repo root
-pnpm test                            # 509 tests
+pnpm test                            # 567 tests
 pnpm -r typecheck
 pnpm lint
 
@@ -89,10 +89,12 @@ These are load-bearing. Breaking one is a correctness bug, not a style question.
    span (`until`) go through the same apportionment — `packages/core/src/spans.test.ts` proves
    it for them rather than assuming the point-signal proof carries over.
 2. **Signals are append-only and idempotent** on `sourceId`. Re-collecting must be a no-op.
-   The single exception is `recordSignalSpans`, which grows a measured `until` on an
+   One exception is `recordSignalSpans`, which grows a measured `until` on an
    *unconsumed* signal because a turn's end is not knowable while the turn is running. It moves
    forward only, so it stays idempotent; a consumed signal is never touched, or its entry's
-   duration would disagree with its own evidence. See `docs/harnesses.md`.
+   duration would disagree with its own evidence. The second exception, `recordSignalTasks`,
+   fills a missing `taskId` once on an unconsumed signal when a source later learns the task
+   (a later prompt closing a Claude turn; a T3 thread's branch). See `docs/harnesses.md`.
 
    A corollary that is easy to break: **a sourceId may not depend on the collection window.**
    A source that anchors its id at the start of a run must fold the whole fetched period and
@@ -178,6 +180,7 @@ Discovered at runtime, never hard-coded, because the tabs disagree with each oth
   measured one defeats the distinction the inference rests on. Checklist in `docs/harnesses.md`.
 - A missing harness or editor store is empty, not an error: each source is wrapped on its own
   in `sweep`, because a machine with one of the three installed is the normal case.
+- The read-only T3 collector owns Codex and Antigravity runs, with subagents opt-in.
 - Adding a project needs no code change — it goes in `hours.config.json`.
 - **T3 worktrees.** Agents launched from T3 Code run in git worktrees under
   `~/.t3/worktrees/<Project>/t3-*/`, which never match a watched `repoPaths` entry.

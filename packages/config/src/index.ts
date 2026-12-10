@@ -79,6 +79,10 @@ export interface HarnessConfig {
   claudeCode: boolean;
   /** OpenCode message storage under ~/.local/share/opencode. */
   openCode: boolean;
+  /** Completed Codex and Antigravity runs from the T3 ledger. */
+  t3: boolean;
+  t3IncludeSubagents: boolean;
+  t3StateDb: string | undefined;
   /** VS Code-family local history (VSCodium, Cursor, …). */
   editors: boolean;
   /** WakaTime heartbeats from a self-hosted Wakapi server. Needs env creds to do anything. */
@@ -231,6 +235,9 @@ function resolveHarnesses(
   return {
     claudeCode: toggle(env['HOURS_HARNESS_CLAUDE'], file?.claudeCode),
     openCode: toggle(env['HOURS_HARNESS_OPENCODE'], file?.openCode),
+    t3: toggle(env['HOURS_HARNESS_T3'], file?.t3),
+    t3IncludeSubagents: boolEnv(env['HOURS_T3_SUBAGENTS'], file?.t3IncludeSubagents ?? false),
+    t3StateDb: env['HOURS_T3_STATE_DB'] || file?.t3StateDb,
     editors: toggle(env['HOURS_HARNESS_EDITORS'], file?.editors),
     wakapi: toggle(env['HOURS_HARNESS_WAKAPI'], file?.wakapi),
     githubPrs: toggle(env['HOURS_HARNESS_GITHUB_PRS'], file?.githubPrs),

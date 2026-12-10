@@ -96,7 +96,7 @@ export function taskRefFromBranch(subject: string): string | null {
  *
  * A collector-assigned `taskId` wins: it was computed where more evidence was
  * in reach (a commit's body and containing branch, a heartbeat's branch).
- * Otherwise git_commit, claude_session, opencode_session, github_pr and
+ * Otherwise git_commit, claude_session, opencode_session, t3_run, github_pr and
  * op_work_package refs are parsed from the subject prose; git_branch refs come
  * from the branch name behind the "switched to" prefix; every other kind has no
  * ref. When a subject mentions several tasks, only the first is taken — a
@@ -114,6 +114,7 @@ export function signalTaskRef(signal: {
     case 'git_commit':
     case 'claude_session':
     case 'opencode_session':
+    case 't3_run':
     case 'github_pr':
     case 'op_work_package':
       return parseTaskRefs(signal.subject ?? '')[0] ?? null;

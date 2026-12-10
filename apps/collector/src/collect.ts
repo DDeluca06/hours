@@ -8,11 +8,12 @@
 // ---------------------------------------------------------------------------
 
 import { loadConfig } from '@hours/config';
-import { findConsumedSpanOverlaps, recordSignals, recordSignalSpans } from '@hours/lib-db';
+import { findConsumedSpanOverlaps, recordSignals, recordSignalSpans, recordSignalTasks } from '@hours/lib-db';
 import type { Signal } from '@hours/core';
 import { collectCheckoutSignals, collectGitSignals, gitIdentity } from './git.js';
 import { collectSessionSignals } from './claude-sessions.js';
 import { collectOpenCodeSignals } from './opencode-sessions.js';
+import { collectT3RunSignals } from './t3-runs.js';
 import { collectEditorHistorySignals } from './editor-history.js';
 import { collectWakapiSignals, WakapiDayCache } from './wakapi-heartbeats.js';
 import { collectGitHubPrSignals } from './github-prs.js';
@@ -43,6 +44,8 @@ export interface SweepResult {
    * existing observation got longer.
    */
   spansAdvanced: number;
+  /** Existing signals that gained task evidence when a later prompt closed the turn. */
+  taskEvidenceSet: number;
   /** Signals seen per source. Every value counts signals — nothing else belongs here. */
   bySource: Record<string, number>;
   /**
@@ -124,6 +127,23 @@ export async function sweep(opts: SweepOptions = {}): Promise<SweepResult> {
       bySource['opencode_sessions'] = sessions.length;
     } catch (err) {
       warnings.push(`opencode sessions: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (harnesses.t3) {
+    try {
+      const result = collectT3RunSignals({
+        since,
+        projects: cfg.projects,
+        includeSubagents: harnesses.t3IncludeSubagents,
+        maxSpanMin: harnesses.maxSpanMin,
+        ...(harnesses.t3StateDb ? { dbPath: harnesses.t3StateDb } : {}),
+      });
+      all.push(...result.signals);
+      warnings.push(...result.warnings);
+      bySource['t3_runs'] = result.signals.length;
+    } catch (err) {
+      warnings.push(`t3 runs: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -249,6 +269,7 @@ export async function sweep(opts: SweepOptions = {}): Promise<SweepResult> {
   // unconsumed signal's end later, which is why running it on every sweep is
   // safe rather than merely tolerable.
   const spansAdvanced = await recordSignalSpans(all);
+  const taskEvidenceSet = await recordSignalTasks(all);
 
   // Task-cache sync goes last: the connector can take up to 15s to time out,
   // and a slow network must never delay the signal collection above.
@@ -259,6 +280,7 @@ export async function sweep(opts: SweepOptions = {}): Promise<SweepResult> {
     scanned: all.length,
     recorded,
     spansAdvanced,
+    taskEvidenceSet,
     bySource,
     tasksSynced: taskSync.synced,
     warnings,

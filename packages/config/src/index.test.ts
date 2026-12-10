@@ -226,6 +226,9 @@ describe('harness config', () => {
     expect(loadConfig().harnesses).toEqual({
       claudeCode: true,
       openCode: true,
+      t3: true,
+      t3IncludeSubagents: false,
+      t3StateDb: undefined,
       editors: true,
       wakapi: true,
       githubPrs: true,
@@ -243,6 +246,25 @@ describe('harness config', () => {
     expect(harnesses.openCode).toBe(false);
     expect(harnesses.editors).toBe(false);
     expect(harnesses.claudeCode).toBe(true);
+  });
+
+  it('lets environment settings override T3 defaults', () => {
+    process.env['HOURS_HARNESS_T3'] = '0';
+    process.env['HOURS_T3_SUBAGENTS'] = '1';
+    process.env['HOURS_T3_STATE_DB'] = '/tmp/t3.sqlite';
+    expect(loadConfig().harnesses).toMatchObject({
+      t3: false, t3IncludeSubagents: true, t3StateDb: '/tmp/t3.sqlite',
+    });
+  });
+
+  it('falls back to file settings for blank T3 env values', () => {
+    process.env['HOURS_HARNESS_T3'] = '';
+    process.env['HOURS_T3_SUBAGENTS'] = '';
+    process.env['HOURS_T3_STATE_DB'] = '';
+    const harnesses = { t3: false, t3IncludeSubagents: true, t3StateDb: '/tmp/from-file.sqlite' };
+    withRepoConfigFile(JSON.stringify({ harnesses }), () => {
+      expect(loadConfig().harnesses).toMatchObject(harnesses);
+    });
   });
 
   it('turns the deeper-sweep sources off from the environment', () => {

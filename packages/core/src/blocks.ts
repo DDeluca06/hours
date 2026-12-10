@@ -42,6 +42,7 @@ export type SignalKind =
   | 'file_edit'
   | 'claude_session'
   | 'opencode_session'
+  | 't3_run'
   | 'heartbeat'
   | 'calendar'
   | 'manual'
@@ -145,6 +146,7 @@ const KIND_WEIGHT: Record<SignalKind, number> = {
   file_edit: 1,
   claude_session: 1,
   opencode_session: 1,
+  t3_run: 1,
   heartbeat: 1,
 };
 

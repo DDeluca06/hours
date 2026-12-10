@@ -6,6 +6,7 @@ import {
   type InferredBlock,
   type Signal,
 } from './blocks.js';
+import { taskFromToolCalls } from './wptouch.js';
 import { DEFAULT_WORKDAY } from './workday.js';
 
 /** Build a signal at a local wall-clock time on 2026-08-12. */
@@ -51,6 +52,29 @@ describe('inferBlocks — work-package splitting', () => {
     expect(blocks).toHaveLength(1);
     // The two refs disagree, so no hint — consensus will leave it task-less.
     expect(blocks[0]?.refHint).toBeUndefined();
+  });
+
+  it('cuts and keeps separate overlapping runs the same way for tool and commit refs', () => {
+    const touch = taskFromToolCalls([
+      { name: 'mcp__openproject__op_update_work_package', input: { id: 11 }, ok: true },
+    ]);
+    expect(touch?.kind).toBe('task');
+    if (touch?.kind !== 'task') throw new Error('expected tool task');
+
+    const first = sig('9:30', { subject: 'feat: a #10' });
+    const summaries = (second: Signal) =>
+      inferBlocks([first, second]).map(({ refHint, signalIds }) => ({ refHint, signalIds }));
+    const commit = sig('9:45', { subject: 'feat: b #11' });
+    const toolTurn = sig('9:45', {
+      kind: 'claude_session',
+      subject: 'feat: b #12',
+      taskId: touch.id,
+    });
+    expect(summaries(toolTurn)).toEqual(summaries(commit));
+    expect(summaries(toolTurn)).toEqual([
+      { refHint: '10', signalIds: ['s:9:30'] },
+      { refHint: '11', signalIds: ['s:9:45'] },
+    ]);
   });
 
   it('never bills more than the window when split runs overlap by lead-in', () => {

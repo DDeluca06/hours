@@ -37,8 +37,10 @@ import { join } from 'node:path';
 import {
   DEFAULT_MAX_SPAN_MIN,
   projectForPath,
+  taskFromToolCalls,
   type ProjectDef,
   type Signal,
+  type ToolCall,
 } from '@hours/core';
 import { resolveWorktreePath } from './worktrees.js';
 
@@ -91,7 +93,7 @@ export function summarizePrompt(text: string, max = 120): string {
 }
 
 /** A line that starts a turn: something a person (or the harness) submitted. */
-function isPrompt(d: TranscriptLine): boolean {
+function isPrompt(d: TranscriptLine, hasToolResult: boolean): boolean {
   return (
     d.type === 'user' &&
     !d.isMeta &&
@@ -99,9 +101,20 @@ function isPrompt(d: TranscriptLine): boolean {
     // Tool results ride in on `type: "user"` too. They are the *middle* of a
     // turn, so they extend the current span instead of starting a new one.
     d.toolUseResult === undefined &&
+    !hasToolResult &&
     !!d.timestamp &&
     !!d.uuid &&
     !!d.cwd
+  );
+}
+
+function toolParts(d: TranscriptLine): Record<string, unknown>[] {
+  const content: unknown = d.message?.content;
+  if (d.isSidechain || (d.type !== 'assistant' && d.type !== 'user') || !Array.isArray(content)) {
+    return [];
+  }
+  return content.filter(
+    (part: unknown): part is Record<string, unknown> => typeof part === 'object' && part !== null,
   );
 }
 
@@ -118,9 +131,18 @@ async function collectFromFile(
   // The turn currently being measured. Its span grows with every harness line
   // that follows, and closes when the next prompt arrives or the file ends.
   let open: Signal | null = null;
-  const close = (): void => {
-    if (open) signals.push(open);
+  const calls = new Map<string, ToolCall>();
+  const close = (followedByPrompt: boolean): void => {
+    if (!open) return;
+    // Silence at EOF does not establish that the turn finished. If the
+    // evidence is ambiguous, the subject can still vote in flat consensus.
+    if (followedByPrompt) {
+      const touch = taskFromToolCalls([...calls.values()]);
+      if (touch?.kind === 'task') open.taskId = touch.id;
+    }
+    signals.push(open);
     open = null;
+    calls.clear();
   };
 
   try {
@@ -137,8 +159,9 @@ async function collectFromFile(
       const stamp = new Date(d.timestamp);
       if (Number.isNaN(stamp.getTime())) continue;
 
-      if (isPrompt(d)) {
-        close();
+      const parts = toolParts(d);
+      if (isPrompt(d, parts.some((part) => part['type'] === 'tool_result'))) {
+        close(true);
         // Prompts older than the window are still parsed — a turn that began
         // before `since` and is still running would otherwise have its later
         // lines misattributed to whatever prompt came next.
@@ -162,12 +185,23 @@ async function collectFromFile(
 
       // Any other timestamped line — assistant output, tool result, sidechain
       // turn from a subagent — is proof the turn was still running.
-      if (open && stamp > open.at) {
+      if (!open) continue;
+      if (stamp > open.at) {
         const capped = Math.min(stamp.getTime(), open.at.getTime() + maxSpanMin * 60_000);
         if (!open.until || capped > open.until.getTime()) open.until = new Date(capped);
       }
+      for (const part of parts) {
+        const { type, id, name, input, tool_use_id, is_error } = part;
+        if (d.type === 'assistant' && type === 'tool_use' &&
+            typeof id === 'string' && typeof name === 'string') {
+          calls.set(id, { name, input, ok: false });
+        } else if (d.type === 'user' && type === 'tool_result' && typeof tool_use_id === 'string') {
+          const call = calls.get(tool_use_id);
+          if (call) call.ok = is_error !== true;
+        }
+      }
     }
-    close();
+    close(false);
   } finally {
     lines.close();
     stream.destroy();

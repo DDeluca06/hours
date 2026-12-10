@@ -107,7 +107,7 @@ export async function loadSignals(q: SignalQuery = {}): Promise<Signal[]> {
  * Grow the measured span on signals whose work was still running when first seen.
  *
  * `recordSignals` deliberately never updates an existing row — the first
- * sighting's `at` is the truthful one. This is the one narrow exception, and it
+ * sighting's `at` is the truthful one. This is one narrow exception, and it
  * exists because a turn's *end* is not knowable when the turn starts: the sweep
  * at 10:20 sees a prompt at 10:19 with one assistant line after it, and only the
  * sweep at 10:30 can say the turn actually ran until 10:26. Refusing to revise
@@ -159,6 +159,32 @@ export async function recordSignalSpans(signals: readonly Signal[]): Promise<num
     advanced += result.count;
   }
   return advanced;
+}
+
+/** Set taskId once on an unconsumed signal that has none. Never changes or clears one. */
+export async function recordSignalTasks(signals: readonly Signal[]): Promise<number> {
+  const tasks = signals.filter((s): s is Signal & { taskId: string } => !!s.taskId);
+  if (tasks.length === 0) return 0;
+
+  // Most turns recur unchanged in each sweep. Avoid taking a write lock for
+  // rows that already have task evidence, and recheck both guards at write time.
+  const candidates = await prisma.signal.findMany({
+    where: { sourceId: { in: tasks.map((s) => s.sourceId) }, consumedAt: null, taskId: null },
+    select: { sourceId: true },
+  });
+  const eligible = new Set(candidates.map((s) => s.sourceId));
+  let updated = 0;
+  for (const { sourceId, taskId } of tasks) {
+    if (!eligible.delete(sourceId)) continue;
+    const result = await withBusyRetry(() =>
+      prisma.signal.updateMany({
+        where: { sourceId, consumedAt: null, taskId: null },
+        data: { taskId },
+      }),
+    );
+    updated += result.count;
+  }
+  return updated;
 }
 
 /** A fresh observation that covers ground an already-billed one already claimed. */
