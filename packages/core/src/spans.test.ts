@@ -141,6 +141,28 @@ describe('inferBlocks with measured spans', () => {
     expect(total).toBeLessThanOrEqual(60);
   });
 
+  it('keeps aligned overlapping T3 and Claude spans within the window', () => {
+    const first = span('10:00', '11:00', { sourceId: 't3:a', kind: 't3_run' });
+    const second = span('10:15', '11:00', { sourceId: 't3:b', kind: 't3_run' });
+    const third = span('10:30', '10:45', { sourceId: 't3:c', kind: 't3_run' });
+    const claude = span('10:00', '11:00');
+    for (const projectKey of ['north10', 'lp']) {
+      const blocks = inferBlocks([first, second, third, { ...claude, projectKey }]);
+      expect(new Set(blocks.map((b) => b.projectKey))).toEqual(new Set(['north10', projectKey]));
+      expect(blocks.reduce((sum, b) => sum + b.minutes, 0)).toBe(60);
+    }
+  });
+
+  it('preserves one granule per project in a short overlapping window', () => {
+    const blocks = inferBlocks([
+      span('10:00', '10:15', { kind: 't3_run', sourceId: 't3:a' }),
+      span('10:00', '10:15', { projectKey: 'lp' }),
+    ]);
+    expect(blocks.map((b) => b.minutes)).toEqual([15, 15]);
+    expect(Math.min(...blocks.map((b) => b.startMin))).toBe(9 * 60 + 45);
+    expect(Math.max(...blocks.map((b) => b.endMin))).toBe(10 * 60 + 15);
+  });
+
   it('does not let a span cross the workday clamp', () => {
     // A turn that runs past 3 PM is clipped, same as any other block, unless the
     // operator asked to keep outside-hours work.

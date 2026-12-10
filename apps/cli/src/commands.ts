@@ -7,15 +7,23 @@
 // yours, and friction there is what makes people stop logging hours.
 // ---------------------------------------------------------------------------
 
+import { execFile } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
-import { loadConfig, requirePushConfig, type HoursConfig } from '@hours/config';
+import { promisify } from 'node:util';
+import { loadConfig, requirePushConfig, taskPolicyFor, type HoursConfig } from '@hours/config';
 import {
+  appendTaskMarker,
   collectNotes,
+  clockStartInstant,
   formatClock,
   formatMinutesShort,
+  formatTaskAttribution,
   localDayKey,
   projectByKey,
+  projectForPath,
+  taskCoverage,
   resolveActivity,
+  taskRefFromBranch,
   toSheetRow,
   validateEntries,
   activityListText,
@@ -26,12 +34,14 @@ import {
 } from '@hours/core';
 import {
   approveEntries,
+  attachTaskToPushed,
   claimEntriesForPush,
   createEntries,
   openTimers,
   resolveTimerTarget,
   cancelTimer,
   deleteEntry,
+  ensureTimer,
   getEntry,
   getTask,
   listEntries,
@@ -51,7 +61,15 @@ import {
   type StoredEntry,
   type TaskMinutes,
 } from '@hours/lib-db';
-import { reconstruct, sweep } from '@hours/collector';
+import {
+  evaluateHeartbeat,
+  pidAlive,
+  readHeartbeat,
+  reconstruct,
+  sweep,
+  syncOpenProjectTime,
+  type CollectorStatus,
+} from '@hours/collector';
 import { previewPush, pushEntries, readTab, summarize } from '@hours/connector-google-sheets';
 import { createTimeEntry, getWorkPackage, listTimeEntries } from '@hours/connector-openproject';
 import { flagBool, flagString, parseDayArg, parseMinutesArg, type ParsedArgs } from './args.js';
@@ -197,6 +215,7 @@ export async function cmdLog(args: ParsedArgs): Promise<void> {
       );
     }
     entry.taskId = taskId;
+    entry.provenance = appendTaskMarker(entry.provenance, taskId, 'declared');
   }
 
   const [created] = await createEntries([entry]);
@@ -212,10 +231,28 @@ export async function cmdStart(args: ParsedArgs): Promise<void> {
   const activity = activityRaw ? requireActivity(activityRaw) : undefined;
   const note = flagString(args.flags, 'note');
 
+  // Checked before the timer starts, like `log --task`: a timer carrying a task
+  // nothing ever synced would only fail later, at stop time.
+  const taskRaw = flagString(args.flags, 'task');
+  let taskId: string | undefined;
+  if (taskRaw !== undefined) {
+    const parsed = taskIdFrom(taskRaw);
+    if (parsed === null) {
+      throw new Error(`"${taskRaw}" is not a task id — use a positive integer like "136"`);
+    }
+    if ((await getTask(parsed)) === null) {
+      throw new Error(
+        `task #${parsed} is not in the local cache — run \`hours task ${parsed} --refresh\` first`,
+      );
+    }
+    taskId = parsed;
+  }
+
   const { started, replaced, concurrent } = await startTimer({
     projectKey: project.key,
     ...(activity ? { activity } : {}),
     ...(note ? { note } : {}),
+    ...(taskId ? { taskId, taskSource: 'declared' } : {}),
   });
 
   if (replaced) {
@@ -248,6 +285,48 @@ export async function cmdStart(args: ParsedArgs): Promise<void> {
       ),
     );
   }
+}
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Idempotently make sure a timer is running for the project `cwd` belongs to,
+ * attached to the work package its branch names.
+ *
+ * Built to be called from a Claude Code SessionStart hook, so it is quiet and
+ * never fails loudly: no project for the directory, no git, an unknown task, or a
+ * timer already running are all "nothing to do", not errors — a hook that
+ * breaks session start would get removed. It never replaces a running timer
+ * (`ensureTimer`), and it only attaches a task the local cache has seen.
+ */
+export async function cmdEnsureTimer(args: ParsedArgs): Promise<void> {
+  const cfg = loadConfig();
+  const cwd = flagString(args.flags, 'cwd') ?? args.positionals[0] ?? process.cwd();
+  const project = projectForPath(cwd, cfg.projects);
+  if (!project) return;
+
+  let taskId: string | undefined;
+  let branch = '';
+  try {
+    const { stdout } = await execFileAsync('git', ['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD']);
+    branch = stdout.trim();
+  } catch {
+    // Not a git checkout — a timer without a task is still better than none.
+  }
+  const ref = branch ? taskRefFromBranch(branch) : null;
+  if (ref && (await getTask(ref)) !== null) taskId = ref;
+
+  const { timer, created } = await ensureTimer({
+    projectKey: project.key,
+    ...(taskId ? { taskId, taskSource: 'branch' } : {}),
+    note: `auto-started in ${branch || cwd}`,
+  });
+  if (flagBool(args.flags, 'quiet')) return;
+  console.log(
+    created
+      ? `${green('started')} ${timer.projectKey}${timer.taskId ? ` #${timer.taskId}` : dim(' (no task — branch names none)')}`
+      : dim(`${timer.projectKey} timer already running${timer.taskId ? ` on #${timer.taskId}` : ''}`),
+  );
 }
 
 export async function cmdStop(args: ParsedArgs): Promise<void> {
@@ -306,7 +385,12 @@ export async function cmdStop(args: ParsedArgs): Promise<void> {
   if (note) entry.description = note;
   // The timer carries its taskId forward, the same as the MCP stop — a task
   // attachment belongs to the work, not to the surface the timer stopped from.
-  if (stopped.taskId) entry.taskId = stopped.taskId;
+  if (stopped.taskId) {
+    entry.taskId = stopped.taskId;
+    if (stopped.taskSource) {
+      entry.provenance = appendTaskMarker(entry.provenance, stopped.taskId, stopped.taskSource);
+    }
+  }
 
   const [created] = await createEntries([entry]);
   console.log(green(`stopped after ${formatMinutesShort(stopped.minutes)}`));
@@ -352,6 +436,42 @@ export async function cmdStatus(): Promise<void> {
   if (!cfg.person) console.log(yellow('\nHOURS_PERSON is not set; set it before pushing'));
 }
 
+// --- doctor ---------------------------------------------------------------
+
+const DOCTOR_POLL_MS = 5_000;
+const DOCTOR_MAX_WAIT_S = 300;
+
+/**
+ * Collector readiness. Plain `hours doctor` reports once; `--wait` polls a
+ * bounded number of times (`--timeout <s>`, default 60, capped at 300) for the
+ * collector to be ready, polling every 5 s — an agent that restarted the unit
+ * calls this instead of sleeping. Exits non-zero if it never settles.
+ */
+export async function cmdDoctor(args: ParsedArgs): Promise<void> {
+  const wait = flagBool(args.flags, 'wait');
+  const timeoutS = Math.min(Number(flagString(args.flags, 'timeout') ?? 60) || 60, DOCTOR_MAX_WAIT_S);
+  const attempts = wait ? Math.max(1, Math.ceil((timeoutS * 1000) / DOCTOR_POLL_MS) + 1) : 1;
+
+  let status: CollectorStatus = { state: 'down', detail: 'not checked' };
+  for (let i = 1; i <= attempts; i++) {
+    status = evaluateHeartbeat(readHeartbeat(), new Date(), pidAlive);
+    // A dead process will not come back by waiting for it unless systemd is
+    // restarting it, so `down` is retried like the rest — but only within the bound.
+    if (status.state === 'ready') break;
+    if (i < attempts) {
+      if (i === 1) console.error(dim(`collector ${status.state}: ${status.detail} — waiting (max ${timeoutS}s)`));
+      await new Promise((resolve) => setTimeout(resolve, DOCTOR_POLL_MS));
+    }
+  }
+
+  const paint = status.state === 'ready' ? green : status.state === 'starting' ? yellow : red;
+  console.log(`collector ${paint(status.state)} — ${status.detail}`);
+  if (status.state !== 'ready') {
+    if (!wait) console.log(dim('re-run with --wait [--timeout 60] to poll, or see: systemctl --user status hours-collector.service'));
+    process.exitCode = 1;
+  }
+}
+
 // --- collect / reconstruct ------------------------------------------------
 
 export async function cmdCollect(args: ParsedArgs): Promise<void> {
@@ -367,6 +487,9 @@ export async function cmdCollect(args: ParsedArgs): Promise<void> {
   // turn was still running, now measured longer. Nothing new was observed.
   if (result.spansAdvanced > 0) {
     console.log(dim(`  measured spans extended: ${result.spansAdvanced}`));
+  }
+  if (result.taskEvidenceSet > 0) {
+    console.log(dim(`  task evidence set: ${result.taskEvidenceSet}`));
   }
   // Reported apart from the signal counts above — cached tasks are not evidence
   // of work, they are the registry the evidence gets attributed against.
@@ -396,17 +519,35 @@ export async function cmdReconstruct(args: ParsedArgs): Promise<void> {
   }
 
   if (out.unattributed.length) {
+    const lost = out.unattributed.reduce((sum, b) => sum + b.minutes, 0);
     console.log(
-      yellow(`\n${out.unattributed.length} block(s) could not be attributed to a project:`),
+      yellow(
+        `\n${out.unattributed.length} block(s), ${formatMinutesShort(lost)} total, could not be attributed to a project:`,
+      ),
     );
     for (const b of out.unattributed) {
+      const hint = b.refHint ? dim(` (mentions #${b.refHint})`) : '';
       console.log(
-        `  ${formatMinutesShort(b.minutes)} ${b.activity} — ${b.subjects[0] ?? dim('no subject')}`,
+        `  ${formatClock(b.startMin)}-${formatClock(b.endMin)} ${formatMinutesShort(b.minutes)} ${b.activity} — ${b.subjects[0] ?? dim('no subject')}${hint}`,
       );
     }
     console.log(
       dim('  these came from work outside a watched repo; log them with `hours log` if they count'),
     );
+  }
+
+  if (out.dropped.length) {
+    for (const reason of ['outside-workday', 'too-short'] as const) {
+      const rows = out.dropped.filter((d) => d.reason === reason);
+      if (rows.length === 0) continue;
+      const mins = rows.reduce((sum, d) => sum + d.minutes, 0);
+      console.log(
+        yellow(
+          `\n${rows.length} run(s), about ${formatMinutesShort(mins)}, dropped as ${reason === 'outside-workday' ? 'outside the workday' : 'shorter than the minimum block'}`,
+        ),
+      );
+    }
+    console.log(dim('  their signals stay unconsumed; `hours log` records them by hand'));
   }
 
   console.log(dim('\nreview with `hours review`, then `hours approve <id>` and `hours push`'));
@@ -433,12 +574,79 @@ export async function cmdReview(args: ParsedArgs): Promise<void> {
   console.log(renderEntries(entries, { showProvenance: true }));
   console.log(`\n${renderTotals(entries)}`);
 
-  const issues = validateEntries(entries);
+  // Review is where a missing work package is cheap to fix — a pushed entry
+  // can no longer take one — so the policy applies here as well as at push.
+  const cfg = loadConfig();
+  const issues = validateEntries(entries, { taskPolicy: (key) => taskPolicyFor(cfg, key) });
   if (issues.length) {
     console.log('');
     for (const i of issues) {
       console.log(i.severity === 'error' ? red(`error: ${i.message}`) : yellow(`warn:  ${i.message}`));
     }
+  }
+}
+
+export async function cmdAttach(args: ParsedArgs): Promise<void> {
+  const [idish] = args.positionals;
+  const raw = flagString(args.flags, 'task') ?? args.positionals[1];
+  if (!idish || !raw) throw new Error('usage: hours attach <id> --task <wp>');
+  const taskId = taskIdFrom(raw);
+  if (taskId === null) throw new Error(`"${raw}" is not a task id — use a positive integer like "136"`);
+  if ((await getTask(taskId)) === null) {
+    throw new Error(`task #${taskId} is not in the local cache — run \`hours task ${taskId} --refresh\` first`);
+  }
+  const entry = await resolveEntry(idish);
+  if (entry.status !== 'pushed') {
+    const updated = await updateEntry(entry.id, { taskId });
+    console.log(green('attached'), renderEntries([updated]));
+    return;
+  }
+  const updated = await attachTaskToPushed(entry.id, taskId);
+  const r = await syncOpenProjectTime({ entryIds: [entry.id] });
+  console.log(green('attached'), `#${taskId} to pushed entry`, renderEntries([updated]));
+  if (r.written.length) console.log(green(`logged ${formatMinutesShort(updated.minutes)} to OpenProject #${taskId}`));
+  for (const f of r.failures) console.log(red(`OpenProject write failed: ${f.message} — retry with \`hours op-sync --yes\``));
+  for (const w of r.warnings) console.log(yellow(`warn: ${w}`));
+}
+
+export async function cmdOpSync(args: ParsedArgs): Promise<void> {
+  const dryRun = !flagBool(args.flags, 'yes');
+  const day = flagString(args.flags, 'day');
+  const r = await syncOpenProjectTime({ dryRun, ...(day ? { day: parseDayArg(day) } : {}) });
+  console.log(
+    `${r.pending.length} pushed entr${r.pending.length === 1 ? 'y' : 'ies'} with a work package and no OpenProject time`,
+  );
+  for (const e of r.pending) {
+    console.log(`  ${shortId(e.id)} ${e.day} #${e.taskId} ${formatMinutesShort(e.minutes)} ${e.activity}`);
+  }
+  if (dryRun) {
+    if (r.pending.length) console.log(dim('  re-run with --yes to write them'));
+  } else {
+    console.log(green(`wrote ${r.written.length}`) + (r.failures.length ? red(`, failed ${r.failures.length}`) : ''));
+    for (const f of r.failures) console.log(red(`  ${shortId(f.entryId)}: ${f.message}`));
+  }
+  for (const w of r.warnings) console.log(yellow(`warn: ${w}`));
+}
+
+export async function cmdCoverage(args: ParsedArgs): Promise<void> {
+  const n = Number(flagString(args.flags, 'days') ?? '7');
+  if (!Number.isInteger(n) || n < 1 || n > 60) throw new Error('--days must be 1–60');
+  const since = new Date();
+  since.setDate(since.getDate() - (n - 1));
+  const c = taskCoverage(await listEntries({ fromDay: localDayKey(since) }));
+
+  const pct = Math.round(c.ratio * 100);
+  const head = `last ${n} day(s): ${formatMinutesShort(c.taskMinutes)} of ${formatMinutesShort(c.totalMinutes)} on a work package (${pct}%) · ${formatTaskAttribution(c)}`;
+  console.log(c.ratio >= 1 ? green(head) : yellow(head));
+  for (const d of c.byDay) {
+    console.log(
+      `  ${d.day}  ${formatMinutesShort(d.taskMinutes)} / ${formatMinutesShort(d.totalMinutes)} · ${formatTaskAttribution(d)}`,
+    );
+  }
+  if (c.untasked.length) {
+    console.log(yellow('\nno work package:'));
+    console.log(renderEntries(c.untasked));
+    console.log(dim('  attach one with `hours edit <id> --task <wp>` before it is pushed'));
   }
 }
 
@@ -572,6 +780,9 @@ async function writeOpenProjectTimeEntries(
         workPackage: e.taskId,
         minutes: e.minutes,
         spentOn: e.day,
+        // OpenProject 17.8 requires a start time; anchor it at the entry's
+        // clock range, falling back to the workday start for range-less logs.
+        startTime: clockStartInstant(e.day, e.ranges[0]?.startMin ?? cfg.workday.startMin),
         ...(e.description ? { comment: e.description } : {}),
       });
       written.push({ entryId: e.id, timeEntryId: te.id });
@@ -635,6 +846,7 @@ export async function cmdPush(args: ParsedArgs): Promise<void> {
       const tab = await readTab(sheetId, project.sheetTab);
       const used = summarize(tab.rows).totalMinutes / 60;
       const issues = validateEntries(entries, {
+        taskPolicy: taskPolicyFor(cfg, project.key),
         ...(project.contractHours !== undefined
           ? { contractHoursRemaining: project.contractHours - used }
           : {}),

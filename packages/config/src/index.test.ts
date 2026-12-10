@@ -115,10 +115,10 @@ describe('openproject config', () => {
   });
 
   it('reads url and apiKey from the environment', () => {
-    process.env['OPENPROJECT_URL'] = 'https://projects.liftofflearning.tech';
+    process.env['OPENPROJECT_URL'] = 'https://projects.example.com';
     process.env['OPENPROJECT_API_KEY'] = 'super-secret-key';
     const op = loadConfig().openproject;
-    expect(op.url).toBe('https://projects.liftofflearning.tech');
+    expect(op.url).toBe('https://projects.example.com');
     expect(op.apiKey).toBe('super-secret-key');
   });
 
@@ -226,8 +226,13 @@ describe('harness config', () => {
     expect(loadConfig().harnesses).toEqual({
       claudeCode: true,
       openCode: true,
+      t3: true,
+      t3IncludeSubagents: false,
+      t3StateDb: undefined,
       editors: true,
       wakapi: true,
+      githubPrs: true,
+      openProjectActivity: true,
       maxSpanMin: 120,
       remapOpenCodeHome: true,
       editorHistoryRoots: undefined,
@@ -241,6 +246,46 @@ describe('harness config', () => {
     expect(harnesses.openCode).toBe(false);
     expect(harnesses.editors).toBe(false);
     expect(harnesses.claudeCode).toBe(true);
+  });
+
+  it('lets environment settings override T3 defaults', () => {
+    process.env['HOURS_HARNESS_T3'] = '0';
+    process.env['HOURS_T3_SUBAGENTS'] = '1';
+    process.env['HOURS_T3_STATE_DB'] = '/tmp/t3.sqlite';
+    expect(loadConfig().harnesses).toMatchObject({
+      t3: false, t3IncludeSubagents: true, t3StateDb: '/tmp/t3.sqlite',
+    });
+  });
+
+  it('falls back to file settings for blank T3 env values', () => {
+    process.env['HOURS_HARNESS_T3'] = '';
+    process.env['HOURS_T3_SUBAGENTS'] = '';
+    process.env['HOURS_T3_STATE_DB'] = '';
+    const harnesses = { t3: false, t3IncludeSubagents: true, t3StateDb: '/tmp/from-file.sqlite' };
+    withRepoConfigFile(JSON.stringify({ harnesses }), () => {
+      expect(loadConfig().harnesses).toMatchObject(harnesses);
+    });
+  });
+
+  it('turns the deeper-sweep sources off from the environment', () => {
+    process.env['HOURS_HARNESS_GITHUB_PRS'] = '0';
+    process.env['HOURS_HARNESS_OPENPROJECT_ACTIVITY'] = 'false';
+    const { harnesses } = loadConfig();
+    expect(harnesses.githubPrs).toBe(false);
+    expect(harnesses.openProjectActivity).toBe(false);
+  });
+
+  it('reads watchRoots from the file and the environment', () => {
+    withTempDir((dir) => {
+      const path = join(dir, 'hours.config.json');
+      writeFileSync(path, JSON.stringify({ watchRoots: ['/home/me/Projects'] }));
+      process.env['HOURS_CONFIG_FILE'] = path;
+      expect(loadConfig().watchRoots).toEqual(['/home/me/Projects']);
+      resetConfigCache();
+      // Colon-separated in the env, PATH-style.
+      process.env['HOURS_WATCH_ROOTS'] = '/a:/b';
+      expect(loadConfig().watchRoots).toEqual(['/a', '/b']);
+    });
   });
 
   it('treats an empty env value as unset rather than as off', () => {
@@ -281,6 +326,85 @@ describe('harness config', () => {
       expect(harnesses.editors).toBe(true);
       expect(harnesses.maxSpanMin).toBe(30);
       expect(harnesses.editorHistoryRoots).toEqual(['/opt/vscode/User/History']);
+    });
+  });
+});
+
+describe('moneyMap config', () => {
+  it('is all-undefined with no env', () => {
+    delete process.env['MONEY_MAP_URL'];
+    delete process.env['MONEY_MAP_USER'];
+    delete process.env['MONEY_MAP_PASSWORD'];
+    withNoRepoConfigFile(() => {
+      expect(loadConfig().moneyMap).toEqual({ url: undefined, user: undefined, password: undefined });
+    });
+  });
+
+  it('reads the three fields from the environment, blank counting as unset', () => {
+    process.env['MONEY_MAP_URL'] = 'https://money.example.com';
+    process.env['MONEY_MAP_USER'] = 'mili';
+    process.env['MONEY_MAP_PASSWORD'] = '';
+    const mm = loadConfig().moneyMap;
+    expect(mm.url).toBe('https://money.example.com');
+    expect(mm.user).toBe('mili');
+    expect(mm.password).toBeUndefined();
+  });
+
+  // The password is a secret; the same rule as OpenProject's URL/key applies.
+  it('never reads credentials from hours.config.json, even when present', () => {
+    withRepoConfigFile(
+      JSON.stringify({ moneyMap: { url: 'https://evil.example', user: 'x', password: 'leak' } }),
+      () => {
+        expect(loadConfig().moneyMap).toEqual({ url: undefined, user: undefined, password: undefined });
+      },
+    );
+  });
+});
+
+describe('tax config', () => {
+  it('defaults to a single Philadelphia resident with nothing to deduct', () => {
+    for (const k of [
+      'HOURS_TAX_FILING_STATUS',
+      'HOURS_TAX_RESIDENT',
+      'HOURS_TAX_EXPENSES',
+      'HOURS_TAX_RETIREMENT',
+      'HOURS_TAX_OTHER_INCOME',
+      'HOURS_TAX_PHILLY_LOW_INCOME',
+    ]) {
+      delete process.env[k];
+    }
+    withNoRepoConfigFile(() => {
+      expect(loadConfig().tax).toEqual({
+        filingStatus: 'single',
+        resident: true,
+        businessExpensesCents: 0,
+        retirementCents: 0,
+        otherIncomeCents: 0,
+        philadelphiaLowIncome: false,
+      });
+    });
+  });
+
+  it('reads taxpayer facts from the file in dollars and converts to cents', () => {
+    withRepoConfigFile(
+      JSON.stringify({
+        tax: { filingStatus: 'single', businessExpensesUsd: 420.5, philadelphiaLowIncome: true },
+      }),
+      () => {
+        const t = loadConfig().tax;
+        expect(t.businessExpensesCents).toBe(42050);
+        expect(t.philadelphiaLowIncome).toBe(true);
+      },
+    );
+  });
+
+  it('lets the env win and ignores a garbled filing status', () => {
+    withRepoConfigFile(JSON.stringify({ tax: { filingStatus: 'single', businessExpensesUsd: 100 } }), () => {
+      process.env['HOURS_TAX_FILING_STATUS'] = 'banana';
+      process.env['HOURS_TAX_EXPENSES'] = '250';
+      const t = loadConfig().tax;
+      expect(t.filingStatus).toBe('single');
+      expect(t.businessExpensesCents).toBe(25000);
     });
   });
 });

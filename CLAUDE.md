@@ -33,7 +33,7 @@ passed to `PrismaClient` (runtime), **not** in the schema's `datasource` block. 
 ```bash
 pnpm install
 pnpm db:generate && pnpm db:push     # from the repo root
-pnpm test                            # 328 tests
+pnpm test                            # 567 tests
 pnpm -r typecheck
 pnpm lint
 
@@ -51,11 +51,25 @@ Run a single test file: `pnpm exec vitest run packages/core/src/overlaps.test.ts
 ```
 apps/cli ──┐
 apps/mcp-server ──┼──► apps/collector ──► packages/db ──► SQLite
-           └──► connectors/google-sheets ──► Google Sheets
+           ├──► connectors/google-sheets ──► Google Sheets (append + void)
+           ├──► connectors/openproject   ──► OpenProject API (tasks, time entries)
+           └──► connectors/money-map     ──► money-map dashboard (GET-only, cents)
                         │
                  packages/core  (pure domain logic, no I/O)
                  packages/config
 ```
+
+`connectors/money-map` is read-only finance data behind the `money_*`, `tax_estimate` and
+`budget_summary` tools; its credentials are env-only (`MONEY_MAP_*` in `.env`), never
+`hours.config.json`. The tax and invoice arithmetic lives in `packages/core` (`tax.ts`,
+`invoice.ts`), not in the connector.
+
+The collector runs continuously as a systemd user unit (`deploy/hours-collector.service`).
+If it isn't running, evidence sits un-swept until someone runs `hours reconstruct`.
+
+Deeper docs: `docs/inference.md` (block rules), `docs/harnesses.md` (adding a signal source),
+`docs/tasks.md` (WP attribution), `docs/mcp.md`, `docs/money.md`, `docs/operations.md`, and
+the `private/findings-*.md` (local-only, gitignored) incident write-ups that explain several invariants below.
 
 `packages/core` has no I/O and no dependencies on the other packages. Inference, taxonomy,
 duration parsing, and validation all live there and are unit-testable in isolation. Keep it
@@ -75,10 +89,12 @@ These are load-bearing. Breaking one is a correctness bug, not a style question.
    span (`until`) go through the same apportionment — `packages/core/src/spans.test.ts` proves
    it for them rather than assuming the point-signal proof carries over.
 2. **Signals are append-only and idempotent** on `sourceId`. Re-collecting must be a no-op.
-   The single exception is `recordSignalSpans`, which grows a measured `until` on an
+   One exception is `recordSignalSpans`, which grows a measured `until` on an
    *unconsumed* signal because a turn's end is not knowable while the turn is running. It moves
    forward only, so it stays idempotent; a consumed signal is never touched, or its entry's
-   duration would disagree with its own evidence. See `docs/harnesses.md`.
+   duration would disagree with its own evidence. The second exception, `recordSignalTasks`,
+   fills a missing `taskId` once on an unconsumed signal when a source later learns the task
+   (a later prompt closing a Claude turn; a T3 thread's branch). See `docs/harnesses.md`.
 
    A corollary that is easy to break: **a sourceId may not depend on the collection window.**
    A source that anchors its id at the start of a run must fold the whole fetched period and
@@ -90,8 +106,28 @@ These are load-bearing. Breaking one is a correctness bug, not a style question.
 3. **Attributed work is arbitrated before unattributed work**, and unattributed blocks are
    clipped against what attributed blocks claimed. Otherwise a long session in an unwatched
    directory crowds out a real commit and that time disappears.
-4. **Status moves one direction only**: `draft → approved → pushed`. A pushed entry is
-   immutable locally.
+4. **Status moves one direction only**: `draft → approved → pushed`, plus one narrow escape
+   hatch, `pushed → voided`, reachable only from `pushed` and nowhere else. A pushed entry is
+   otherwise immutable locally; `voided` exists so a mistaken or duplicate row that already made
+   it into the shared sheet can be struck without touching the row (`edit_entry`/`deleteEntry`
+   already cover a draft/approved mistake). The voided row keeps its `voidReason` and optional
+   `supersededBy` as an audit trail — it is never deleted or edited further — and is excluded
+   from every total, sanity-limit warning, and overlap check `validateEntries` runs. On the sheet,
+   voiding is the one operator-authorized exception to append-only (invariant 7): `void_entry`
+   edits the entry's own row in place via `voidRowInPlace`, zeroing its Hours cell and prefixing
+   its Notes cell with `[VOIDED — <reason>]` ahead of the original text, found through the
+   entry's own stored `sheetRange` — never a row matched by content, and never an insert, delete,
+   or reorder, so no other row's position shifts. `VoidLog` records every attempt (successful or
+   not), mirroring `PushLog`. An earlier notes-only design (a separate zero-hour correction row,
+   leaving the original row's Hours untouched) was tried first and rejected — it left the sheet's
+   own pivot totals wrong until a human did the arithmetic by hand, which defeated the point. See
+   `private/findings-2026-09-17.md` (untracked, local only) for the incident that motivated this.
+
+   Second narrow exception, also operator-authorized: `attachTaskToPushed` sets `taskId` on a
+   `pushed` entry that has none — only that field, only from null, never re-pointing an
+   existing task. The sheet has no task column, so the sheet and store cannot disagree; it
+   exists because a task-less push logs nothing to OpenProject and the minutes would otherwise
+   be unreachable. `attach_task` / `hours attach` then run `syncOpenProjectTime` for it.
 5. **Only `Activity` values from the sheet's taxonomy are ever written.** Anything else breaks
    the pivot tables sitting to the right of the data on every tab. `validateEntries` treats
    this as an error, not a warning. Shrinking `ACTIVITIES` therefore needs a compatibility
@@ -101,7 +137,9 @@ These are load-bearing. Breaking one is a correctness bug, not a style question.
    history, not typos.
 6. **Appends are bounded to the tab's data columns.** `discoverLayout` computes `dataWidth`
    precisely so `values.append` cannot treat a pivot table as part of the table to extend.
-7. **The sheet is append-only.** No updates, no deletes — other people's rows live there.
+7. **The sheet is append-only.** No updates, no deletes — other people's rows live there. The one
+   exception is `void_entry` (invariant 4), and even that touches only the two cells (Hours,
+   Notes) of the entry's own row, by its own `sheetRange`, never anyone else's.
 8. **Several processes share the store.** The CLI, Claude Code's MCP server, OpenCode's, and
    the collector daemon all write to one SQLite file, so no invariant may rest on a
    read-then-write pair in a single process. One open timer *per project* is a unique index
@@ -142,7 +180,24 @@ Discovered at runtime, never hard-coded, because the tabs disagree with each oth
   measured one defeats the distinction the inference rests on. Checklist in `docs/harnesses.md`.
 - A missing harness or editor store is empty, not an error: each source is wrapped on its own
   in `sweep`, because a machine with one of the three installed is the normal case.
+- The read-only T3 collector owns Codex and Antigravity runs, with subagents opt-in.
 - Adding a project needs no code change — it goes in `hours.config.json`.
+- **T3 worktrees.** Agents launched from T3 Code run in git worktrees under
+  `~/.t3/worktrees/<Project>/t3-*/`, which never match a watched `repoPaths` entry.
+  `resolveWorktreePath` (`apps/collector/src/worktrees.ts`) tries the direct match first, then
+  follows the worktree's `.git` file to its main repo — only if the admin dir's `gitdir`
+  back-link agrees. A deleted or pruned worktree stays unattributed; never guess from a
+  directory name. Stored signals keep their original `projectKey` (no backfill).
+- **Where a task came from is stamped in `Entry.provenance`** as an exact trailing marker
+  (`task #N via refs` / `branch` / `declared` / `set manually`, or `task cleared manually`;
+  constants in `packages/core/src/task-provenance.ts`). `wp_coverage` and `hours coverage` split
+  on-WP time into detected / declared / manual / unknown from those markers. Legacy and
+  pushed-attach entries carry no marker and read `unknown` — do not guess them into a bucket.
+  Anything that sets a `taskId` must stamp its marker in the same write (invariant 8).
+- `Timer.taskSource` (nullable: `declared` | `branch`) records how a timer got its task so the
+  stop path can stamp the right marker. After pulling a change that touches
+  `packages/db/prisma/schema.prisma`, run `pnpm db:generate && pnpm db:push` from the repo root
+  *before* restarting the collector or MCP servers, or Prisma errors on the missing column.
 
 ## Related
 

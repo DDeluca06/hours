@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OpenProjectError, type OpenProjectConnection } from './client.js';
-import { getWorkPackage, listWorkPackages } from './tasks.js';
+import { getWorkPackage, listProjects, listWorkPackages, listWorkPackagesUpdatedBetween } from './tasks.js';
 
 const CONN: OpenProjectConnection = { url: 'https://op.example', apiKey: 'secret' };
 
@@ -53,7 +53,7 @@ describe('listWorkPackages', () => {
     });
 
     const out = await listWorkPackages({
-      url: 'https://projects.liftofflearning.tech/', // trailing slash must not double up
+      url: 'https://projects.example.com/', // trailing slash must not double up
       apiKey: 'key',
       projectIdentifier: 'north10-ai',
     });
@@ -64,9 +64,12 @@ describe('listWorkPackages', () => {
     ]);
 
     const { url, headers } = lastCall(fetchMock);
-    expect(url).toBe(
-      'https://projects.liftofflearning.tech/api/v3/projects/north10-ai/work_packages?pageSize=200&offset=1',
-    );
+    expect(url.startsWith(
+      'https://projects.example.com/api/v3/projects/north10-ai/work_packages?pageSize=200&offset=1&filters=',
+    )).toBe(true);
+    // All statuses, or OpenProject returns open packages only and closed ones
+    // never reach the task cache.
+    expect(decodeURIComponent(url)).toContain('[{"status":{"operator":"*","values":[]}}]');
     expect(headers['Authorization']).toBe('Basic ' + Buffer.from('apikey:key').toString('base64'));
   });
 
@@ -201,5 +204,102 @@ describe('error paths', () => {
     expect(err).toBeInstanceOf(OpenProjectError);
     expect((err as OpenProjectError).status).toBe(0);
     expect((err as OpenProjectError).message).toContain('timed out');
+  });
+});
+
+describe('listWorkPackagesUpdatedBetween', () => {
+  it('issues one single-day "=d" filter per day and maps the activity fields', async () => {
+    const fetchMock = stubFetch({
+      status: 200,
+      body: {
+        _embedded: {
+          elements: [
+            {
+              id: 516,
+              subject: 'Branch-based deploys',
+              updatedAt: '2026-09-30T15:41:42.985Z',
+              _links: {
+                status: { title: 'Developed' },
+                project: { href: '/api/v3/projects/6' },
+              },
+            },
+          ],
+        },
+        total: 1,
+      },
+    });
+
+    const out = await listWorkPackagesUpdatedBetween({
+      url: 'https://op.example',
+      apiKey: 'secret',
+      sinceDay: '2026-09-29',
+      untilDay: '2026-09-30',
+    });
+
+    // A two-day window is two requests, each equality on one day — `<>d` is not
+    // an inclusive range on this instance.
+    expect(fetchMock.mock.calls.length).toBe(2);
+    const urls = fetchMock.mock.calls.map((c) => decodeURIComponent(String(c[0])));
+    expect(urls[0]).toContain('"operator":"=d"');
+    expect(urls[0]).toContain('"values":["2026-09-29"]');
+    expect(urls[1]).toContain('"values":["2026-09-30"]');
+    expect(out).toEqual([
+      {
+        id: '516',
+        subject: 'Branch-based deploys',
+        status: 'Developed',
+        updatedAt: '2026-09-30T15:41:42.985Z',
+        projectIdentifier: '6',
+      },
+    ]);
+  });
+
+  it('pages by page number and can limit to packages assigned to me', async () => {
+    const full = Array.from({ length: 2 }, (_, i) => ({
+      id: 100 + i,
+      subject: 's',
+      updatedAt: '2026-09-30T15:00:00.000Z',
+      _links: {},
+    }));
+    const fetchMock = stubFetch({ status: 200, body: { _embedded: { elements: full }, total: 99 } });
+    await listWorkPackagesUpdatedBetween({
+      url: 'https://op.example',
+      apiKey: 'secret',
+      sinceDay: '2026-09-30',
+      untilDay: '2026-09-30',
+      pageSize: 2,
+      assignedToMe: true,
+    });
+    // Page 2 is offset=2 (a page number), never a row offset like 3.
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls[0]).toContain('offset=1');
+    expect(urls[1]).toContain('offset=2');
+    expect(decodeURIComponent(urls[0] ?? '')).toContain('"assignee":{"operator":"=","values":["me"]}');
+  });
+
+  it('drops rows with no id or no updatedAt', async () => {
+    stubFetch({ status: 200, body: { _embedded: { elements: [{ subject: 'no id' }] }, total: 1 } });
+    const out = await listWorkPackagesUpdatedBetween({
+      url: 'https://op.example',
+      apiKey: 'secret',
+      sinceDay: '2026-09-30',
+      untilDay: '2026-09-30',
+    });
+    expect(out).toEqual([]);
+  });
+});
+
+describe('listProjects', () => {
+  it('maps projects to id, identifier, and name', async () => {
+    stubFetch({
+      status: 200,
+      body: {
+        _embedded: { elements: [{ id: 6, identifier: 'elevate215', name: 'Elevate215' }] },
+        total: 1,
+      },
+    });
+    expect(await listProjects({ url: 'https://op.example', apiKey: 'secret' })).toEqual([
+      { id: '6', identifier: 'elevate215', name: 'Elevate215' },
+    ]);
   });
 });

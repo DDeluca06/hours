@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rowsInMonth, sameSheetDate, sheetDateWithYear } from './read.js';
+import { rowsInMonth, rowsInRange, sameSheetDate, sheetDateWithYear } from './read.js';
 
 const row = (dateText: string) => ({ dateText });
 
@@ -39,6 +39,42 @@ describe('rowsInMonth', () => {
   it('rejects a period that is not YYYY-MM', () => {
     expect(() => rowsInMonth([], '2026-8')).toThrow(/YYYY-MM/);
     expect(() => rowsInMonth([], 'august')).toThrow(/YYYY-MM/);
+  });
+});
+
+describe('rowsInRange', () => {
+  const AUGUST_FIRST_HALF = { year: 2026, month: 8, startDay: 1, endDay: 15 };
+  const AUGUST_SECOND_HALF = { year: 2026, month: 8, startDay: 16, endDay: 31 };
+
+  it('keeps only the days inside the range, same month and year', () => {
+    const { rows } = rowsInRange(
+      [row('8/1/2026'), row('8/15/2026'), row('8/16/2026'), row('7/10/2026'), row('9/1/2026')],
+      AUGUST_FIRST_HALF,
+    );
+    expect(rows.map((r) => r.dateText)).toEqual(['8/1/2026', '8/15/2026']);
+  });
+
+  it('splits the two halves of the month without overlap', () => {
+    const rows = [row('8/1/2026'), row('8/15/2026'), row('8/16/2026'), row('8/31/2026')];
+    expect(rowsInRange(rows, AUGUST_FIRST_HALF).rows.map((r) => r.dateText)).toEqual([
+      '8/1/2026',
+      '8/15/2026',
+    ]);
+    expect(rowsInRange(rows, AUGUST_SECOND_HALF).rows.map((r) => r.dateText)).toEqual([
+      '8/16/2026',
+      '8/31/2026',
+    ]);
+  });
+
+  it('keeps undated-year rows and reports how many, same as rowsInMonth', () => {
+    const { rows, undatedYear } = rowsInRange([row('8/12'), row('8/20')], AUGUST_FIRST_HALF);
+    expect(rows.map((r) => r.dateText)).toEqual(['8/12']);
+    expect(undatedYear).toBe(1);
+  });
+
+  it('drops a matching day in the wrong year', () => {
+    const { rows } = rowsInRange([row('8/3/2025'), row('8/3/2026')], AUGUST_FIRST_HALF);
+    expect(rows.map((r) => r.dateText)).toEqual(['8/3/2026']);
   });
 });
 

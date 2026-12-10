@@ -152,7 +152,7 @@ export function sheetDateWithYear(day: string): string {
 }
 
 /** "2/26", "2/26/26", "2/26/2026" → parts, with a 2-digit year expanded. */
-function parseSheetDate(s: string): { month: number; day: number; year: number | null } | null {
+export function parseSheetDate(s: string): { month: number; day: number; year: number | null } | null {
   // \d{4} before \d{2}: the pattern is unanchored, so the two-digit branch
   // would otherwise match "20" out of "2026" and read the year as 2020.
   const m = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?/.exec(s.trim());
@@ -187,6 +187,42 @@ export function rowsInMonth<T extends { dateText: string }>(
     const parsed = parseSheetDate(row.dateText);
     if (parsed === null || parsed.month !== mon) continue;
     if (parsed.year !== null && parsed.year !== year) continue;
+    if (parsed.year === null) undatedYear += 1;
+    kept.push(row);
+  }
+  return { rows: kept, undatedYear };
+}
+
+/** A concrete year/month/day-range to filter rows by — what `resolveInvoicePeriod` produces. */
+export interface DateRange {
+  year: number;
+  /** 1-12. */
+  month: number;
+  startDay: number;
+  /** Inclusive. */
+  endDay: number;
+}
+
+/**
+ * Keep only the rows one billing period's day range covers.
+ *
+ * Generalizes `rowsInMonth` for the semi-monthly halves (1st-15th, 16th-end)
+ * that a monthly-only filter can't express. Same year-tolerance rule and for
+ * the same reason: a bare "8/12" carries no year and cannot disagree with the
+ * requested one, so it is kept and the caller reports `undatedYear`, same as
+ * `rowsInMonth`.
+ */
+export function rowsInRange<T extends { dateText: string }>(
+  rows: readonly T[],
+  range: DateRange,
+): { rows: T[]; undatedYear: number } {
+  const kept: T[] = [];
+  let undatedYear = 0;
+  for (const row of rows) {
+    const parsed = parseSheetDate(row.dateText);
+    if (parsed === null || parsed.month !== range.month) continue;
+    if (parsed.day < range.startDay || parsed.day > range.endDay) continue;
+    if (parsed.year !== null && parsed.year !== range.year) continue;
     if (parsed.year === null) undatedYear += 1;
     kept.push(row);
   }

@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "server",
+  "dolt_database": "hours",
+  "project_id": "6a346e40-34e6-423b-8867-fec58a97be1e"
+}

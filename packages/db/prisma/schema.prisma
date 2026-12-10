@@ -63,6 +63,8 @@ model Timer {
   /// OpenProject work package id the running timer will log against ("136").
   /// Null when no task was chosen at start.
   taskId     String?
+  /// How the task was chosen: "declared", "branch", or null for legacy timers.
+  taskSource String?
   startedAt  DateTime
   stoppedAt  DateTime?
   /// The project key while running, null once stopped — always in step with
@@ -113,6 +115,13 @@ model Entry {
   /// Random token identifying the process holding the lease. Unique per
   /// attempt, which is what lets a claimer read back exactly what it won.
   pushLeaseBy String?
+  /// Set only on `pushed → voided`. Required whenever status is "voided" —
+  /// the row stays for the audit trail, it is just excluded from totals,
+  /// warnings, and future sums. See VoidLog for the write-attempt history.
+  voidReason   String?
+  /// Id of the entry that already covers this one's work, when the void
+  /// reason is "duplicate of another entry" rather than "just wrong".
+  supersededBy String?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -143,6 +152,30 @@ model Task {
   @@index([projectKey])
 }
 
+/// One invoice actually sent. Insert-only — a correction gets a new PDF and,
+/// going forward, a new row; nothing here is ever edited in place. The source
+/// of truth for the next invoice number, replacing the old filename-scraping
+/// scheme (`Invoice #<n>` regex over whatever happened to be in the output
+/// folder), which silently restarted at 1 whenever that folder was empty.
+model Invoice {
+  id               String   @id @default(cuid())
+  number           Int      @unique
+  person           String
+  /// YYYY-MM the invoice was billed for.
+  month            String
+  /// monthly | first-half | second-half
+  periodKind       String
+  /// Human label matching the PDF header, e.g. "August 2026" or
+  /// "April 1-15, 2026".
+  periodLabel      String
+  totalMinutes     Int
+  totalAmountCents Int
+  pdfPath          String
+  createdAt        DateTime @default(now())
+
+  @@index([person, month])
+}
+
 /// One push attempt, successful or not. Kept forever: this is the answer to
 /// "did that row actually make it into the sheet, and when?"
 model PushLog {
@@ -162,5 +195,24 @@ model PushLog {
   openProjectTimeEntries String?
   createdAt  DateTime @default(now())
 
+  @@index([createdAt])
+}
+
+/// One void/correction attempt against a pushed entry, successful or not.
+/// Kept forever, mirroring PushLog — the answer to "who struck this row, when,
+/// and why, and did the sheet-side adjustment actually land?"
+model VoidLog {
+  id           String   @id @default(cuid())
+  entryId      String
+  voidReason   String
+  supersededBy String?
+  /// The A1 range the negative-adjustment row landed in, when the sheet write
+  /// succeeded. Null if the void was local-only or the sheet write failed.
+  sheetRange   String?
+  ok           Boolean
+  error        String?
+  createdAt    DateTime @default(now())
+
+  @@index([entryId])
   @@index([createdAt])
 }

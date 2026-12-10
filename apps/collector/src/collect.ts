@@ -8,13 +8,17 @@
 // ---------------------------------------------------------------------------
 
 import { loadConfig } from '@hours/config';
-import { findConsumedSpanOverlaps, recordSignals, recordSignalSpans } from '@hours/lib-db';
+import { findConsumedSpanOverlaps, recordSignals, recordSignalSpans, recordSignalTasks } from '@hours/lib-db';
 import type { Signal } from '@hours/core';
 import { collectCheckoutSignals, collectGitSignals, gitIdentity } from './git.js';
 import { collectSessionSignals } from './claude-sessions.js';
 import { collectOpenCodeSignals } from './opencode-sessions.js';
+import { collectT3RunSignals } from './t3-runs.js';
 import { collectEditorHistorySignals } from './editor-history.js';
 import { collectWakapiSignals, WakapiDayCache } from './wakapi-heartbeats.js';
+import { collectGitHubPrSignals } from './github-prs.js';
+import { collectWorkPackageSignals } from './openproject-activity.js';
+import { collectDiscoveredRepoSignals } from './repo-discovery.js';
 import { syncTasks } from './tasks.js';
 
 /**
@@ -40,6 +44,8 @@ export interface SweepResult {
    * existing observation got longer.
    */
   spansAdvanced: number;
+  /** Existing signals that gained task evidence when a later prompt closed the turn. */
+  taskEvidenceSet: number;
   /** Signals seen per source. Every value counts signals — nothing else belongs here. */
   bySource: Record<string, number>;
   /**
@@ -124,6 +130,23 @@ export async function sweep(opts: SweepOptions = {}): Promise<SweepResult> {
     }
   }
 
+  if (harnesses.t3) {
+    try {
+      const result = collectT3RunSignals({
+        since,
+        projects: cfg.projects,
+        includeSubagents: harnesses.t3IncludeSubagents,
+        maxSpanMin: harnesses.maxSpanMin,
+        ...(harnesses.t3StateDb ? { dbPath: harnesses.t3StateDb } : {}),
+      });
+      all.push(...result.signals);
+      warnings.push(...result.warnings);
+      bySource['t3_runs'] = result.signals.length;
+    } catch (err) {
+      warnings.push(`t3 runs: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   if (harnesses.editors) {
     try {
       const edits = await collectEditorHistorySignals({
@@ -172,6 +195,49 @@ export async function sweep(opts: SweepOptions = {}): Promise<SweepResult> {
     }
   }
 
+  // The deeper sweep (skill §1b): the sources below cover work the local
+  // harness/git signals miss — review-only PR activity, OpenProject task moves
+  // that left no commit, and commits in a repo no project claims. Each is
+  // wrapped on its own so a missing `gh`, a dead OpenProject, or an unreadable
+  // root costs one warning and nothing else.
+  if (harnesses.githubPrs) {
+    try {
+      const result = await collectGitHubPrSignals({ since, projects: cfg.projects });
+      all.push(...result.signals);
+      warnings.push(...result.warnings);
+      bySource['github_prs'] = result.signals.length;
+    } catch (err) {
+      warnings.push(`github prs: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (harnesses.openProjectActivity) {
+    try {
+      const result = await collectWorkPackageSignals({ since });
+      all.push(...result.signals);
+      warnings.push(...result.warnings);
+      bySource['op_work_package'] = result.signals.length;
+    } catch (err) {
+      warnings.push(`openproject activity: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (cfg.watchRoots.length > 0) {
+    try {
+      const result = await collectDiscoveredRepoSignals({
+        roots: cfg.watchRoots,
+        projects: cfg.projects,
+        since,
+        ...(opts.authorEmail !== undefined ? { authorEmail: opts.authorEmail } : {}),
+      });
+      all.push(...result.signals);
+      warnings.push(...result.warnings);
+      bySource['discovery'] = result.signals.length;
+    } catch (err) {
+      warnings.push(`repo discovery: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   // Before writing: does any of this new evidence describe minutes an
   // already-billed signal claimed? That happens when a source's anchor moves —
   // an offline wakatime-cli flushing buffered heartbeats into a run that was
@@ -203,6 +269,7 @@ export async function sweep(opts: SweepOptions = {}): Promise<SweepResult> {
   // unconsumed signal's end later, which is why running it on every sweep is
   // safe rather than merely tolerable.
   const spansAdvanced = await recordSignalSpans(all);
+  const taskEvidenceSet = await recordSignalTasks(all);
 
   // Task-cache sync goes last: the connector can take up to 15s to time out,
   // and a slow network must never delay the signal collection above.
@@ -213,6 +280,7 @@ export async function sweep(opts: SweepOptions = {}): Promise<SweepResult> {
     scanned: all.length,
     recorded,
     spansAdvanced,
+    taskEvidenceSet,
     bySource,
     tasksSynced: taskSync.synced,
     warnings,

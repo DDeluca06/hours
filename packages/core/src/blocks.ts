@@ -20,6 +20,7 @@
 // ---------------------------------------------------------------------------
 
 import { mergeRanges } from './duration.js';
+import { signalTaskRef } from './taskrefs.js';
 import {
   bestGuess,
   guessFromPaths,
@@ -41,9 +42,12 @@ export type SignalKind =
   | 'file_edit'
   | 'claude_session'
   | 'opencode_session'
+  | 't3_run'
   | 'heartbeat'
   | 'calendar'
-  | 'manual';
+  | 'manual'
+  | 'github_pr'
+  | 'op_work_package';
 
 export interface Signal {
   /** Stable dedupe key, e.g. `git:<repo>:<sha>` or `claude:<sessionId>:<turn>`. */
@@ -67,6 +71,12 @@ export interface Signal {
    * inferred. Where it is known, we use it and drop the guess.
    */
   until?: Date;
+  /**
+   * Work-package ref the collector derived from evidence beyond the subject — a
+   * commit's body and containing branch. Wins over subject parsing in
+   * `signalTaskRef`; the cache check still happens at reconstruction.
+   */
+  taskId?: string;
 }
 
 /** True when the harness told us how long this signal's work actually took. */
@@ -106,6 +116,12 @@ export interface InferredBlock {
    * yet. Set by the collector after inference, never by the parser alone.
    */
   taskId?: string;
+  /**
+   * The one work-package ref this block's signals name, before any cache check.
+   * Not an attribution — only the splitter's memory, so that two adjacent blocks
+   * about different work packages are not merged back into one that names none.
+   */
+  refHint?: string;
 }
 
 /**
@@ -119,10 +135,18 @@ const KIND_WEIGHT: Record<SignalKind, number> = {
   git_commit: 4,
   manual: 4,
   calendar: 4,
+  // A PR event is as deliberate and self-describing as a commit — it is the
+  // merge/open/review act itself, and it is the only evidence that sees review
+  // work, which leaves no commit of your own.
+  github_pr: 4,
+  // A work-package status move (→ Developed, → Closed) is a deliberate act too,
+  // but weaker evidence of *what* you did than a commit or PR title.
+  op_work_package: 3,
   git_branch: 2,
   file_edit: 1,
   claude_session: 1,
   opencode_session: 1,
+  t3_run: 1,
   heartbeat: 1,
 };
 
@@ -173,6 +197,11 @@ function endMinutes(s: Signal): number {
   return sameDay ? minutesFromMidnight(end) : 24 * 60 - 1;
 }
 
+/** Signals whose task ref is strong enough to cut a run in two. */
+function isRunCutter(s: Signal): boolean {
+  return s.kind === 'git_commit' || s.kind === 'git_branch' || !!s.taskId;
+}
+
 export interface InferOptions {
   policy?: WorkdayPolicy;
   /**
@@ -183,6 +212,20 @@ export interface InferOptions {
   leadInMin?: number;
   /** Keep work that fell outside 9–3 rather than discarding it. */
   allowOutsideWorkday?: boolean;
+  /**
+   * Told about every run discarded rather than drafted, so the surfaces can say
+   * "40 minutes fell outside the workday" instead of losing it silently.
+   * `minutes` is the run's raw span (before rounding), the best estimate of what
+   * was dropped.
+   */
+  onDrop?: (drop: DroppedRun) => void;
+}
+
+export interface DroppedRun {
+  reason: 'outside-workday' | 'too-short';
+  projectKey: string | null;
+  minutes: number;
+  signalIds: string[];
 }
 
 /**
@@ -216,18 +259,28 @@ export function inferBlocks(signals: readonly Signal[], opts: InferOptions = {})
   const runs: Signal[][] = [];
   for (const stream of streams.values()) {
     let current: Signal[] = [];
+    let currentRef: string | null = null;
     for (const s of stream) {
       const prev = current[current.length - 1];
+      // A run is also cut where the work package changes. One WP then another
+      // inside a single idle-gap window used to become one block that agreed on
+      // neither and so landed on no task at all. Only commits, checkouts and
+      // collector-assigned refs may cut: a chat turn that merely *mentions*
+      // another ticket must not shred a run into blocks below the minimum.
+      const ref = isRunCutter(s) ? signalTaskRef(s) : null;
+      const changesTask = ref !== null && currentRef !== null && ref !== currentRef;
       // Measured from the previous signal's *end*, not its instant. A 40-minute
       // agent turn followed by a commit five minutes later is one stretch of
       // work; measuring the gap from the turn's start would call it 45 minutes
       // idle and split the block in two.
       const gap = prev ? (s.at.getTime() - signalEnd(prev).getTime()) / 60_000 : Infinity;
-      if (current.length > 0 && gap <= policy.gapMin) {
+      if (current.length > 0 && gap <= policy.gapMin && !changesTask) {
         current.push(s);
+        if (ref !== null) currentRef = ref;
       } else {
         if (current.length) runs.push(current);
         current = [s];
+        currentRef = ref;
       }
     }
     if (current.length) runs.push(current);
@@ -249,7 +302,15 @@ export function inferBlocks(signals: readonly Signal[], opts: InferOptions = {})
     const rawEnd = Math.max(...run.map(endMinutes));
 
     const clamped = clampToWorkday(rawStart, Math.max(rawEnd, rawStart + 1), policy, allowOutside);
-    if (!clamped) continue;
+    if (!clamped) {
+      opts.onDrop?.({
+        reason: 'outside-workday',
+        projectKey: first.projectKey,
+        minutes: Math.max(1, rawEnd - rawStart),
+        signalIds: run.map((s) => s.sourceId),
+      });
+      continue;
+    }
 
     const startMin = roundTo(clamped.startMin, policy.roundToMin);
     let endMin = roundTo(clamped.endMin, policy.roundToMin);
@@ -258,7 +319,15 @@ export function inferBlocks(signals: readonly Signal[], opts: InferOptions = {})
     if (endMin <= startMin) endMin = startMin + policy.roundToMin;
 
     const minutes = endMin - startMin;
-    if (minutes < policy.minBlockMin) continue;
+    if (minutes < policy.minBlockMin) {
+      opts.onDrop?.({
+        reason: 'too-short',
+        projectKey: first.projectKey,
+        minutes,
+        signalIds: run.map((s) => s.sourceId),
+      });
+      continue;
+    }
 
     const paths = [...new Set(run.flatMap((s) => s.paths ?? []))];
     const subjects = [...new Set(run.map((s) => s.subject).filter((s): s is string => !!s))];
@@ -272,8 +341,12 @@ export function inferBlocks(signals: readonly Signal[], opts: InferOptions = {})
         ? `${guess.reason}; ${measuredCount} measured harness span${measuredCount === 1 ? '' : 's'}${measuredStart ? ', no lead-in guess' : ''}`
         : guess.reason;
 
+    const refs = new Set(run.map((s) => signalTaskRef(s)).filter((r): r is string => r !== null));
+    const [onlyRef] = refs.size === 1 ? refs : [];
+
     blocks.push({
       projectKey: first.projectKey,
+      ...(onlyRef ? { refHint: onlyRef } : {}),
       startMin,
       endMin,
       minutes,
@@ -410,6 +483,7 @@ interface Share {
   signalIds: string[];
   subjects: string[];
   taskId?: string;
+  refHint?: string;
   granules: number;
 }
 
@@ -431,7 +505,9 @@ function apportion(cluster: readonly InferredBlock[], policy: WorkdayPolicy): In
   // are one activity with twice the evidence, not two competing claims.
   const shares = new Map<string, Share>();
   for (const b of cluster) {
-    const key = `${b.projectKey ?? ''}|${b.activity}`;
+    // The work-package hint is part of the key: runs split by task overlap by
+    // their lead-in, and folding them into one share would undo the split.
+    const key = `${b.projectKey ?? ''}|${b.activity}|${b.refHint ?? ''}`;
     const existing = shares.get(key);
     if (existing) {
       existing.weight += b.weight;
@@ -455,6 +531,7 @@ function apportion(cluster: readonly InferredBlock[], policy: WorkdayPolicy): In
         signalIds: [...b.signalIds],
         subjects: [...b.subjects],
         ...(b.taskId !== undefined ? { taskId: b.taskId } : {}),
+        ...(b.refHint !== undefined ? { refHint: b.refHint } : {}),
         granules: 0,
       });
     }
@@ -529,6 +606,7 @@ function apportion(cluster: readonly InferredBlock[], policy: WorkdayPolicy): In
       subjects: share.subjects,
       weight: share.weight,
       ...(share.taskId !== undefined ? { taskId: share.taskId } : {}),
+      ...(share.refHint !== undefined ? { refHint: share.refHint } : {}),
     });
     cursor += minutes;
   }
@@ -579,6 +657,8 @@ export function mergeAdjacentSameActivity(
       last &&
       last.projectKey === b.projectKey &&
       last.activity === b.activity &&
+      // Two blocks about different work packages stay two blocks.
+      !(last.refHint && b.refHint && last.refHint !== b.refHint) &&
       b.startMin - last.endMin <= policy.roundToMin;
 
     if (contiguous && last) {
@@ -588,6 +668,7 @@ export function mergeAdjacentSameActivity(
       last.subjects = [...new Set([...last.subjects, ...b.subjects])];
       last.confidence = Math.max(last.confidence, b.confidence);
       last.weight += b.weight;
+      if (!last.refHint && b.refHint) last.refHint = b.refHint;
       // A merged block must not carry a task its halves disagree on — the
       // merged signals no longer name one task, so the task link would be a
       // guess. The task survives only while both halves name the same one.

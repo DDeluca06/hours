@@ -8,7 +8,7 @@
 // arithmetic. A comment is optional, so it is null rather than "".
 //
 // Filter syntax mirrors ~/Projects/OpenProject/server.mjs, which is the
-// working reference against projects.liftofflearning.tech: the filter key is
+// working reference against projects.example.com: the filter key is
 // `entity`, not `work_package_id` — TimeEntry was generalised to attach to
 // meetings too, and the old filter name no longer exists on modern instances.
 // ---------------------------------------------------------------------------
@@ -146,6 +146,13 @@ export interface CreateTimeEntryOptions {
   minutes: number;
   /** YYYY-MM-DD the entry is booked on. */
   spentOn: string;
+  /**
+   * ISO-8601 instant the work started. Required by OpenProject 17.8+, which
+   * rejects a blank `startTime` with a PropertyConstraintViolation. Build it
+   * with core's `clockStartInstant(day, minutesFromMidnight)` so the wall-clock
+   * time carries an explicit offset rather than being read as UTC.
+   */
+  startTime?: string;
   /** Free text comment, sent as markdown. */
   comment?: string;
 }
@@ -162,6 +169,7 @@ export async function createTimeEntry(args: CreateTimeEntryOptions): Promise<{ i
   const body: CreateTimeEntryBody = {
     hours: minutesToIsoDuration(args.minutes),
     spentOn: args.spentOn,
+    ...(args.startTime !== undefined ? { startTime: args.startTime } : {}),
     ...(args.comment !== undefined
       ? { comment: { format: 'markdown' as const, raw: args.comment } }
       : {}),
@@ -180,9 +188,50 @@ export async function createTimeEntry(args: CreateTimeEntryOptions): Promise<{ i
   return { id };
 }
 
+export interface DeleteTimeEntryOptions {
+  url: string;
+  apiKey: string;
+  /** OpenProject time entry id, as returned by `createTimeEntry`. */
+  id: string | number;
+}
+
+/**
+ * Delete one time entry. Returns false when it was already gone (404), true when
+ * this call removed it. Used only to take back time this tool logged itself —
+ * a voided sheet row must not leave its hours behind on the work package.
+ */
+export async function deleteTimeEntry(args: DeleteTimeEntryOptions): Promise<boolean> {
+  const base = args.url.replace(/\/+$/, '');
+  const path = `/api/v3/time_entries/${encodeURIComponent(String(args.id))}`;
+  let res: Response;
+  try {
+    res = await fetch(`${base}${path}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Basic ${Buffer.from(`apikey:${args.apiKey}`).toString('base64')}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(OPENPROJECT_TIMEOUT_MS),
+    });
+  } catch (err) {
+    throw transportError(err);
+  }
+  if (res.status === 404) return false;
+  if (!res.ok) {
+    const text = await res.text();
+    throw new OpenProjectError(
+      `OpenProject ${res.status} ${res.statusText}: ${errorDetail(text, res.statusText)}`,
+      res.status,
+      text.slice(0, BODY_SNIPPET_MAX),
+    );
+  }
+  return true;
+}
+
 interface CreateTimeEntryBody {
   hours: string;
   spentOn: string;
+  startTime?: string;
   comment?: { format: 'markdown'; raw: string };
   _links: { workPackage: { href: string } };
 }
@@ -252,14 +301,19 @@ function errorDetail(text: string, statusText: string): string {
   try {
     const parsed = JSON.parse(text) as {
       message?: unknown;
-      _embedded?: { errors?: Array<{ message?: unknown }> };
+      _embedded?: { errors?: Array<{ message?: unknown }>; details?: { attribute?: unknown } };
     };
+    // A field-level violation arrives as a bare message ("can't be blank.")
+    // with the field name only in details.attribute — fold it back in so the
+    // error names the field instead of leaving the caller guessing.
+    const attribute = parsed._embedded?.details?.attribute;
+    const named = typeof attribute === 'string' && attribute ? `${attribute} ` : '';
     const embedded = parsed._embedded?.errors
       ?.map((e) => e.message)
       .filter((m): m is string => typeof m === 'string')
       .join('; ');
-    if (embedded) return embedded;
-    if (typeof parsed.message === 'string' && parsed.message) return parsed.message;
+    if (embedded) return `${named}${embedded}`;
+    if (typeof parsed.message === 'string' && parsed.message) return `${named}${parsed.message}`;
   } catch {
     // Non-JSON error body — fall through to the snippet.
   }

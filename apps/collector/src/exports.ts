@@ -4,6 +4,7 @@
 export * from './collect.js';
 export * from './reconstruct.js';
 export * from './tasks.js';
+export * from './op-sync.js';
 export { collectGitSignals, collectCheckoutSignals, gitIdentity, isGitRepo } from './git.js';
 export { collectSessionSignals, summarizePrompt, SESSIONS_ROOT } from './claude-sessions.js';
 export {
@@ -29,3 +30,4 @@ export {
   WAKAPI_PAST_DAY_TTL_MS,
   WAKAPI_RUN_GAP_MIN,
 } from './wakapi-heartbeats.js';
+export * from './heartbeat.js';

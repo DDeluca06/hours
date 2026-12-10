@@ -3,7 +3,7 @@
 // as `type: "user"` with a `toolUseResult`, which is why prompt detection cannot
 // just test `type`.
 
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -119,6 +119,29 @@ describe('collectSessionSignals', () => {
     expect(first?.subject).toBe('fix the retry loop');
   });
 
+  it('attributes a worktree cwd and leaves a turn outside any repo unattributed', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'hours-claude-worktree-'));
+    const transcriptDir = join(fixture, 'projects', 'session');
+    const repo = join(fixture, 'repo');
+    const worktree = join(fixture, 'linked');
+    await mkdir(join(repo, '.git', 'worktrees', 'linked'), { recursive: true });
+    await mkdir(join(worktree, 'src'), { recursive: true });
+    await mkdir(transcriptDir, { recursive: true });
+    await writeFile(join(worktree, '.git'), `gitdir: ${repo}/.git/worktrees/linked\n`);
+    await writeFile(join(repo, '.git', 'worktrees', 'linked', 'gitdir'), `${join(worktree, '.git')}\n`);
+    await writeFile(join(transcriptDir, 'worktree.jsonl'), [
+      prompt('linked', '10:00:00', 'linked project', join(worktree, 'src')),
+      prompt('outside', '11:00:00', 'outside', fixture),
+    ].join('\n'));
+
+    const signals = await collectSessionSignals({
+      since,
+      projects: [{ key: 'repo', name: 'Repo', sheetTab: 'Hours', repoPaths: [repo] }],
+      root: join(fixture, 'projects'),
+    });
+    expect(signals.map((s) => s.projectKey)).toEqual(['repo', null]);
+  });
+
   it('survives a torn last line and non-JSON noise', async () => {
     // Asserted by the tests above returning at all — a transcript is appended to
     // while we read it, so a half-written line is the normal case, not a fault.
@@ -144,6 +167,69 @@ describe('collectSessionSignals', () => {
       root: join(root, 'nope'),
     });
     expect(signals).toEqual([]);
+  });
+});
+
+describe('Claude work-package evidence', () => {
+  function use(id: string, task: number, tool = 'op_update_work_package', isSidechain = false): string {
+    return JSON.stringify({
+      ...JSON.parse(assistant('10:00:30')),
+      isSidechain,
+      message: { content: [{ type: 'tool_use', id, name: `mcp__openproject__${tool}`, input: { id: task } }] },
+    });
+  }
+
+  function result(id: string, isError = false): string {
+    return JSON.stringify({
+      ...JSON.parse(prompt(`result-${id}`, '10:01:00', '')),
+      message: { content: [{ type: 'tool_result', tool_use_id: id, ...(isError ? { is_error: true } : {}) }] },
+    });
+  }
+
+  async function withTranscript(
+    evidence: string[],
+    check: (file: string, read: () => ReturnType<typeof collectSessionSignals>) => Promise<void>,
+  ): Promise<void> {
+    const fixture = await mkdtemp(join(tmpdir(), 'hours-claude-wp-'));
+    try {
+      const dir = join(fixture, 'session');
+      await mkdir(dir);
+      const file = join(dir, 'wp.jsonl');
+      await writeFile(file, [prompt('first', '10:00:00', 'working'), ...evidence].join('\n'));
+      await check(file, () => collectSessionSignals({ since, projects: PROJECTS, root: fixture }));
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  }
+
+  const nextPrompt = prompt('next', '10:10:00', 'next step');
+
+  it('sets task evidence only when a later prompt closes the turn', async () => {
+    await withTranscript([use('a', 12), result('a')], async (file, read) => {
+      const open = await read();
+      expect(open).toHaveLength(1);
+      expect(open[0]?.taskId).toBeUndefined();
+
+      await appendFile(file, `\n${nextPrompt}`);
+      const closed = await read();
+      expect(closed).toHaveLength(2);
+      expect(closed[0]).toMatchObject({ sourceId: open[0]?.sourceId, taskId: '12' });
+      expect(closed[1]?.taskId).toBeUndefined();
+    });
+  });
+
+  it.each([
+    ['a failed result', [use('a', 12), result('a', true)]],
+    ['an unmatched result', [use('a', 12), result('unrelated')]],
+    ['two work packages', [use('a', 12), use('b', 13), result('a'), result('b')]],
+    ['a sidechain write', [use('a', 12, 'op_update_work_package', true), result('a')]],
+    ['a read-only call', [use('a', 12, 'op_get_work_package'), result('a')]],
+  ] as const)('ignores %s', async (_name, evidence) => {
+    await withTranscript([...evidence, nextPrompt], async (_file, read) => {
+      const signals = await read();
+      expect(signals).toHaveLength(2);
+      expect(signals[0]?.taskId).toBeUndefined();
+    });
   });
 });
 

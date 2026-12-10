@@ -59,7 +59,13 @@
 //     the apportionment in packages/core keeps it from being billed twice.
 // ---------------------------------------------------------------------------
 
-import { DEFAULT_MAX_SPAN_MIN, projectForPath, type ProjectDef, type Signal } from '@hours/core';
+import {
+  DEFAULT_MAX_SPAN_MIN,
+  projectForPath,
+  taskRefFromBranch,
+  type ProjectDef,
+  type Signal,
+} from '@hours/core';
 
 /** Hard timeout per day-fetch, so a dead server stalls the sweep, never hangs it. */
 export const WAKAPI_TIMEOUT_MS = 10_000;
@@ -90,6 +96,8 @@ export interface WakapiHeartbeat {
   is_write?: unknown;
   /** Per-install id of the wakatime-cli that sent the heartbeat. */
   machine_name_id?: unknown;
+  /** The VCS branch wakatime-cli saw when it sent the heartbeat. */
+  branch?: unknown;
 }
 
 export interface WakapiConnection {
@@ -343,6 +351,15 @@ function segmentSignal(segment: readonly UsableHeartbeat[], projects: readonly P
   const project = projectForPath(entity, projects);
   const paths = [...new Set(segment.map((s) => describePath(s.entity, project)))].slice(0, MAX_PATHS);
 
+  // The branch is evidence of the work package only when every heartbeat in the
+  // segment agrees on one task — a run that crossed branches names nothing.
+  const branchRefs = new Set(
+    segment.map((s) =>
+      typeof s.hb.branch === 'string' && s.hb.branch ? taskRefFromBranch(s.hb.branch) : null,
+    ),
+  );
+  const onlyRef = branchRefs.size === 1 ? ([...branchRefs][0] ?? null) : null;
+
   return {
     // The first heartbeat's machine, entity and timestamp. Stable across sweeps
     // because the fold runs over the whole fetched day and the window is applied
@@ -354,6 +371,7 @@ function segmentSignal(segment: readonly UsableHeartbeat[], projects: readonly P
     projectKey: project?.key ?? null,
     ...(last.ms > first.ms ? { until: new Date(last.ms) } : {}),
     paths,
+    ...(onlyRef ? { taskId: onlyRef } : {}),
   };
 }
 

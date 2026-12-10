@@ -87,6 +87,45 @@ match a registered repo path, so the failure mode is a missing attribution,
 not a wrong one — and review catches the rest. Turn it off with
 `HOURS_OPENCODE_REMAP_HOME=0`.
 
+### T3 Code — `apps/collector/src/t3-runs.ts`
+
+T3's local SQLite ledger records runs, the threads they belong to, and project
+workspace paths. The collector opens it read-only and emits spans for Codex and
+Antigravity. Claude and OpenCode have their own readers. Keeping ownership fixed
+when those readers are disabled prevents a later sweep from re-emitting the same
+work under a new source ID.
+
+Subagents are off by default. All 20 recent Codex subagent runs sampled during
+planning overlapped a parent run, and all 944 Codex run-minutes in that 30-day
+sample were from subagents. Enable `HOURS_T3_SUBAGENTS=1` to include them.
+
+The ledger's completion time determines whether a run falls in the lookback
+window, so a run requested just before the boundary can still be collected. The
+measured span starts at `startedAt` and ends at `completedAt`, subject to
+`maxSpanMin`. The earlier `workStartedAt` includes queue or preparation time.
+Running rows are picked up once they reach a terminal status with both timestamps.
+Plain Codex CLI sessions outside T3 have no reader here.
+
+With the defaults this source emits almost nothing today: in the sampled ledger every
+Codex run was a subagent run, so Codex stays silent until `HOURS_T3_SUBAGENTS=1`.
+A thread's *current* branch is read at sweep time, so renaming a thread's branch to
+`136-x` after a first sweep lets `recordSignalTasks` fill `136` onto its earlier
+unconsumed runs; that is rare and harmless (the entry is attributed, never lengthened).
+
+The Claude reader also no longer treats a `tool_result` line that lacks the outer
+`toolUseResult` marker as a typed prompt. Such lines used to close the real turn early and
+open one-line bogus turns; real turns now span longer. Signals already stored keep their
+old shape.
+
+### Linked Git worktrees
+
+Claude Code and OpenCode check configured project paths first. When a path is
+outside those paths, the collector follows the worktree's `.git` file to its
+common repository and applies the same longest-prefix match across configured
+`repoPaths`. A deleted worktree with no direct match stays unattributed.
+Stored signals keep their original `projectKey`, so this only affects signals
+first recorded in a new sweep.
+
 ### Editors — `apps/collector/src/editor-history.ts`
 
 VS Code and every fork of it (VSCodium, Cursor, Windsurf, …) keep a local history
@@ -113,14 +152,14 @@ Good evidence that you *were* working; never evidence that you were not.
 Resources under any scheme but `file:` are dropped — the editor stores its own
 settings as `vscode-userdata:` in the same directory, and that is not project work.
 
-## Growing a span after the fact
+## Updating evidence after the first sweep
 
 A turn's end is not knowable while the turn is running. The sweep at 10:20 sees a
 prompt at 10:19 with one assistant line after it; only the sweep at 10:30 can say
 the turn ran until 10:26.
 
 `recordSignals` never updates an existing row, by design — the first sighting's
-`at` is the truthful one. `recordSignalSpans` is the one narrow exception, and it
+`at` is the truthful one. `recordSignalSpans` is one narrow exception, and it
 runs every sweep:
 
 - the span only ever moves **forward**, so the pass is monotonic and idempotent —
@@ -131,6 +170,18 @@ runs every sweep:
 
 `hours collect` reports these separately as `measured spans extended`, because
 nothing new was observed — an existing observation got longer.
+
+`recordSignalTasks` is the second exception. It fills a missing `taskId` once on
+an unconsumed signal. A following Claude prompt confirms the previous turn is
+closed. Its successful local OpenProject updates and comments, or an explicit
+task on a successful Hours timer start, can then supply a task ID. Context reads
+and sidechain tool calls are excluded. The hosted Claude.ai OpenProject
+connector's schemas still need verification before its calls can supply evidence.
+
+`hours collect` reports these updates as `task evidence set`. Reconstruction
+loads and consumes signals in separate operations. If a sweep fills a task in
+between, the entry keeps the attribution and duration inferred from the earlier
+snapshot. The usual review flow can attach the task if the entry is taskless.
 
 ### Wakapi — `apps/collector/src/wakapi-heartbeats.ts`
 
@@ -219,6 +270,8 @@ All sources are on by default. `hours.config.json`:
   "harnesses": {
     "claudeCode": true,
     "openCode": true,
+    "t3": true,
+    "t3IncludeSubagents": false,
     "editors": true,
     "wakapi": true,
     "maxSpanMin": 120,
@@ -233,6 +286,9 @@ Environment overrides win over the file: `HOURS_HARNESS_CLAUDE`,
 (`0`/`false` to disable), `HOURS_MAX_SPAN_MIN`, `HOURS_OPENCODE_REMAP_HOME`.
 Blank counts as unset, not as off — a copied `.env.example` must not silently
 disable collection.
+
+`HOURS_HARNESS_T3` controls the T3 source. `HOURS_T3_STATE_DB` overrides
+`harnesses.t3StateDb`, which defaults to `~/.t3/userdata/statev2.sqlite`.
 
 `maxSpanMin` bounds the one case where a measured span lies: a tool call parked on
 a permission prompt while you go to lunch is stamped as one continuous turn.

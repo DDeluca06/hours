@@ -1,0 +1,48 @@
+# ---------------------------------------------------------------------------
+# The hours sweep daemon.
+#
+# Install:
+#   cp deploy/hours-collector.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hours-collector.service
+#   loginctl enable-linger "$USER"      # survive logout / start at boot
+#
+# Runs `pnpm collect` (apps/collector) on its 10-minute interval so git commits,
+# Claude Code and OpenCode turns, editor saves and Wakapi heartbeats are folded
+# into signals continuously. Without this the daemon is not running at all, and
+# every source's evidence sits un-swept until someone happens to run
+# `hours reconstruct` — which is how a week of internal work once went missing.
+#
+# Restart=always rather than on-failure: the daemon already swallows a failed
+# sweep and keeps looping (a transient git lock or half-written transcript must
+# not cost a day), so a process *exit* means the unexpected happened and the
+# right answer is to come back. A manual `systemctl --user stop` is not
+# restarted by systemd, so this does not fight an operator.
+# ---------------------------------------------------------------------------
+[Unit]
+Description=Hours collector — sweep work signals every 10 minutes
+Documentation=file://%h/Projects/hours/docs/operations.md
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/hours
+# Absolute path: systemd's user PATH does not include the login shell's, and
+# /usr/bin/pnpm is where the global shim is installed.
+ExecStart=/usr/bin/pnpm collect
+Environment=HOURS_DEBUG=0
+SyslogIdentifier=hours-collector
+Restart=always
+RestartSec=15
+# The daemon handles SIGTERM by finishing its current sweep before exiting, so
+# give it room; a 10-minute sweep against a slow Wakapi plus the OpenProject
+# cache is the realistic worst case.
+TimeoutStopSec=180
+# Local store only — no privileged ports, no devices, no writable /usr.
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

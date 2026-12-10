@@ -13,7 +13,7 @@ import './signals.test-env.js';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Signal } from '@hours/core';
 import { prisma } from './client.js';
-import { consumeSignals, findConsumedSpanOverlaps, recordSignals } from './signals.js';
+import { consumeSignals, findConsumedSpanOverlaps, recordSignals, recordSignalTasks } from './signals.js';
 
 const CREATE_SIGNAL_TABLE = `
   CREATE TABLE IF NOT EXISTS "Signal" (
@@ -120,5 +120,44 @@ describe('findConsumedSpanOverlaps', () => {
     const found = await findConsumedSpanOverlaps([point]);
     expect(found).toHaveLength(1);
     expect(found[0]?.overlapMinutes).toBe(0);
+  });
+});
+
+describe('recordSignals', () => {
+  it('deduplicates T3 runs by sourceId', async () => {
+    const signal = { ...heartbeat('t3:run-1', '2026-08-14T09:00:00Z', '2026-08-14T09:30:00Z'), kind: 't3_run' } as const;
+    expect(await recordSignals([signal])).toBe(1);
+    expect(await recordSignals([signal])).toBe(0);
+  });
+});
+
+describe('recordSignalTasks', () => {
+  const signal: Signal = {
+    ...heartbeat('claude:session:turn', '2026-08-14T09:00:00Z'),
+    kind: 'claude_session',
+  };
+
+  it('sets a task once and keeps it on later sweeps', async () => {
+    await recordSignals([signal]);
+    expect(await recordSignalTasks([{ ...signal, taskId: '12' }])).toBe(1);
+    expect(await recordSignalTasks([{ ...signal, taskId: '12' }])).toBe(0);
+    expect(await recordSignalTasks([{ ...signal, taskId: '13' }])).toBe(0);
+    expect(await prisma.signal.findUnique({ where: { sourceId: signal.sourceId } }))
+      .toMatchObject({ taskId: '12' });
+  });
+
+  it('skips consumed signals', async () => {
+    await recordSignals([signal]);
+    await consumeSignals([signal.sourceId]);
+    expect(await recordSignalTasks([{ ...signal, taskId: '12' }])).toBe(0);
+    expect(await prisma.signal.findUnique({ where: { sourceId: signal.sourceId } }))
+      .toMatchObject({ taskId: null });
+  });
+
+  it('skips signals with no task evidence', async () => {
+    await recordSignals([signal]);
+    expect(await recordSignalTasks([signal])).toBe(0);
+    expect(await prisma.signal.findUnique({ where: { sourceId: signal.sourceId } }))
+      .toMatchObject({ taskId: null });
   });
 });

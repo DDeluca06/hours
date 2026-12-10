@@ -31,6 +31,9 @@ import {
   type ProjectDef,
   type Signal,
 } from '@hours/core';
+import { localizeHome, resolveWorktreePath } from './worktrees.js';
+
+export { localizeHome } from './worktrees.js';
 
 export const OPENCODE_STORAGE = join(homedir(), '.local', 'share', 'opencode', 'storage');
 export const OPENCODE_DB = join(homedir(), '.local', 'share', 'opencode', 'opencode.db');
@@ -72,28 +75,6 @@ function fileExists(path: string): Promise<boolean> {
   return stat(path)
     .then((s) => s.isFile())
     .catch(() => false);
-}
-
-/**
- * Rewrite another machine's home directory onto this one.
- *
- * OpenCode's database is routinely synced or restored between machines, and the
- * paths inside it are absolute. The real data this was built against is full of
- * `/home/demitridmili/...` on a box whose home is `/home/mili` — without this,
- * every one of those sessions lands unattributed and has to be assigned by hand
- * during review.
- *
- * Only the home segment is replaced, so the project-relative part still has to
- * match a registered repo path. A stranger's home would have to contain a
- * directory at exactly the same sub-path to be mis-attributed, and the review
- * step is what catches that.
- */
-export function localizeHome(path: string): string {
-  const home = homedir();
-  if (path === home || path.startsWith(`${home}/`)) return path;
-  const match = /^\/(?:home|Users)\/[^/]+(\/.*)?$/.exec(path);
-  if (!match) return path;
-  return `${home}${match[1] ?? ''}`;
 }
 
 async function readJson<T>(path: string): Promise<T | null> {
@@ -194,7 +175,9 @@ function collectFromDb(
       const cwdPath =
         parsed.path?.cwd ?? [session.path, session.directory].find((p) => !!p?.trim()) ?? '';
       const cwd = cwdPath ? (remap ? localizeHome(cwdPath) : cwdPath) : '';
-      const projectKey = cwd ? (projectForPath(cwd, opts.projects)?.key ?? null) : null;
+      const projectKey = cwd
+        ? (projectForPath(resolveWorktreePath(cwd, opts.projects), opts.projects)?.key ?? null)
+        : null;
 
       const signal: Signal = {
         sourceId: `opencode:${session.id}:${msg.id}`,
@@ -299,7 +282,9 @@ async function collectLegacySession(
       ? localizeHome(session.directory)
       : session.directory
     : null;
-  const fallbackKey = sessionDir ? (projectForPath(sessionDir, projects)?.key ?? null) : null;
+  const fallbackKey = sessionDir
+    ? (projectForPath(resolveWorktreePath(sessionDir, projects), projects)?.key ?? null)
+    : null;
   const title = (session.title ?? '').trim();
 
   const signals: Signal[] = [];
@@ -312,7 +297,9 @@ async function collectLegacySession(
     const at = new Date(created);
     const cwd = msg.path?.cwd;
     const resolved = cwd ? (cfg.remap ? localizeHome(cwd) : cwd) : null;
-    const projectKey = resolved ? (projectForPath(resolved, projects)?.key ?? null) : fallbackKey;
+    const projectKey = resolved
+      ? (projectForPath(resolveWorktreePath(resolved, projects), projects)?.key ?? null)
+      : fallbackKey;
 
     const signal: Signal = {
       sourceId: `opencode:${session.id as string}:${msg.id}`,

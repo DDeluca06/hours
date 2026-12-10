@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OpenProjectError, type OpenProjectConnection } from './client.js';
 import {
   createTimeEntry,
+  deleteTimeEntry,
   listTimeEntries,
   minutesToIsoDuration,
   workPackageTimeFilters,
@@ -162,6 +163,47 @@ describe('createTimeEntry', () => {
     });
   });
 
+  it('sends the startTime when given — OpenProject 17.8 rejects a blank one', async () => {
+    const fetchMock = stubFetch({ status: 201, body: { id: 779 } });
+
+    await createTimeEntry({
+      ...CONN,
+      workPackage: 136,
+      minutes: 135,
+      spentOn: '2026-09-30',
+      startTime: '2026-09-30T14:45:00.000Z',
+    });
+
+    const init = fetchMock.mock.calls.at(-1)?.[1];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      hours: 'PT2H15M',
+      spentOn: '2026-09-30',
+      startTime: '2026-09-30T14:45:00.000Z',
+      _links: { workPackage: { href: '/api/v3/work_packages/136' } },
+    });
+  });
+
+  it('names the field when OpenProject reports a property violation', async () => {
+    stubFetch({
+      status: 422,
+      body: {
+        _type: 'Error',
+        errorIdentifier: 'urn:openproject-org:api:v3:errors:PropertyConstraintViolation',
+        message: "can't be blank.",
+        _embedded: { details: { attribute: 'startTime' } },
+      },
+    });
+
+    const err = (await createTimeEntry({
+      ...CONN,
+      workPackage: 136,
+      minutes: 45,
+      spentOn: '2026-09-30',
+    }).catch((e: unknown) => e)) as OpenProjectError;
+    expect(err.message).toContain('startTime');
+    expect(err.message).toContain("can't be blank.");
+  });
+
   it('throws OpenProjectError on a non-2xx response', async () => {
     stubFetch({ status: 422, body: { message: 'Work package 999 does not exist.' } });
 
@@ -176,5 +218,26 @@ describe('createTimeEntry', () => {
     expect(opErr.status).toBe(422);
     expect(opErr.message).toContain('422');
     expect(opErr.message).toContain('does not exist');
+  });
+});
+
+describe('deleteTimeEntry', () => {
+  it('DELETEs the entry and reports true', async () => {
+    // A 204 may not carry a body, so this one cannot use stubFetch.
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await deleteTimeEntry({ ...CONN, id: 42 })).toBe(true);
+    expect(lastUrl(fetchMock)).toBe('https://op.example/api/v3/time_entries/42');
+    expect(fetchMock.mock.calls.at(-1)?.[1]?.method).toBe('DELETE');
+  });
+
+  it('treats an already-missing entry as gone, not an error', async () => {
+    stubFetch({ status: 404, body: '' });
+    expect(await deleteTimeEntry({ ...CONN, id: 42 })).toBe(false);
+  });
+
+  it('throws on any other failure', async () => {
+    stubFetch({ status: 403, body: { message: 'nope' } });
+    await expect(deleteTimeEntry({ ...CONN, id: 42 })).rejects.toBeInstanceOf(OpenProjectError);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Entry } from '@hours/core';
-import { findDuplicates, lastRealRow } from './write.js';
+import { findDuplicates, findRowInBatch, lastRealRow, rowRangeFromRange } from './write.js';
 import type { ExistingRow } from './read.js';
 
 function entry(over: Partial<Entry> = {}): Entry {
@@ -85,6 +85,81 @@ describe('findDuplicates', () => {
     const dups = findDuplicates([entry({ activity: 'Scoping' }), entry()], [row()]);
     expect(dups).toHaveLength(1);
     expect(dups[0]?.entryIndex).toBe(1);
+  });
+});
+
+describe('rowRangeFromRange', () => {
+  // The anchor voidRowInPlace edits from — a solo push gives a single-row
+  // range; a batch push (several entries in one pushEntries call) gives the
+  // whole batch's span, since markPushed stamps that same range onto every
+  // entry it covers.
+  it('reads a single-row range from a quoted tab', () => {
+    expect(rowRangeFromRange("'North10AI'!A132:E132")).toEqual({ start: 132, end: 132 });
+  });
+
+  it('reads a single-row range from an unquoted tab', () => {
+    expect(rowRangeFromRange('Inc Ops!A23:F23')).toEqual({ start: 23, end: 23 });
+  });
+
+  it('reads a multi-row batch range', () => {
+    expect(rowRangeFromRange("'North10AI'!A110:E127")).toEqual({ start: 110, end: 127 });
+  });
+
+  it('refuses a range with no row number', () => {
+    expect(() => rowRangeFromRange('North10AI!A:E')).toThrow(/not a row-bounded/);
+  });
+});
+
+describe('findRowInBatch', () => {
+  const batchRows: ExistingRow[] = [
+    row({ sheetRow: 110, dateText: '9/8', person: 'Demitri', activity: 'Development', minutes: 165 }),
+    row({ sheetRow: 111, dateText: '9/8', person: 'Demitri', activity: 'Development', minutes: 270 }),
+    row({ sheetRow: 112, dateText: '9/8', person: 'Demitri', activity: 'Misc', minutes: 30 }),
+  ];
+
+  it('finds the one row matching day/person/activity/minutes', () => {
+    const found = findRowInBatch(
+      batchRows,
+      110,
+      112,
+      { day: '2026-09-08', person: 'Demitri', activity: 'Misc', minutes: 30 },
+      "'North10AI'!A110:E112",
+    );
+    expect(found).toBe(112);
+  });
+
+  it('throws without a match instead of guessing', () => {
+    expect(() => findRowInBatch(batchRows, 110, 112, undefined, "'North10AI'!A110:E112")).toThrow(
+      /need day\/person\/activity\/minutes/,
+    );
+  });
+
+  it('throws when nothing in the window matches', () => {
+    expect(() =>
+      findRowInBatch(
+        batchRows,
+        110,
+        112,
+        { day: '2026-09-08', person: 'Demitri', activity: 'Development', minutes: 999 },
+        "'North10AI'!A110:E112",
+      ),
+    ).toThrow(/no row in/);
+  });
+
+  it('throws on more than one match rather than picking one', () => {
+    const dupRows: ExistingRow[] = [
+      row({ sheetRow: 110, dateText: '9/8', person: 'Demitri', activity: 'Development', minutes: 165 }),
+      row({ sheetRow: 111, dateText: '9/8', person: 'Demitri', activity: 'Development', minutes: 165 }),
+    ];
+    expect(() =>
+      findRowInBatch(
+        dupRows,
+        110,
+        111,
+        { day: '2026-09-08', person: 'Demitri', activity: 'Development', minutes: 165 },
+        "'North10AI'!A110:E111",
+      ),
+    ).toThrow(/2 rows in/);
   });
 });
 

@@ -168,6 +168,10 @@ Tools: `list_projects` `list_activities` `get_day` `sheet_summary` `invoice_summ
 `start_timer` `stop_timer` `timer_status` `reconstruct_day` `edit_entry` `approve_day`
 `push_to_sheet`.
 
+Finance & budget: `money_accounts` `money_cashflow` `money_spending` `money_recurring`
+`money_transactions` `money_uncategorized` `tax_estimate` `budget_summary` — earned vs spent,
+with an estimated tax set-aside, against the self-hosted [money-map](docs/money.md) dashboard.
+
 `push_to_sheet` requires an explicit `confirm: true`. Called with `confirm: false` it prints
 the exact rows and writes nothing.
 
@@ -290,6 +294,7 @@ all of them by default, with environment overrides winning over the file. See
 | `packages/db` | Prisma schema and repositories. SQLite by default. |
 | `connectors/google-sheets` | Tab layout discovery, reads, and the guarded append. |
 | `connectors/openproject` | Read-only work-package and logged-time fetches for task attribution. |
+| `connectors/money-map` | Read-only client for the self-hosted money-map finances dashboard (balances, spending, recurring). |
 | `apps/collector` | Signal sources (git, Claude Code, OpenCode, editor history, Wakapi) and the sweep daemon. |
 | `apps/cli` | The `hours` command. |
 | `apps/mcp-server` | MCP tools for Claude. |

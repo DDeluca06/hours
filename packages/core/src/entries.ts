@@ -11,9 +11,10 @@
 import { formatClockRanges, formatMinutesAsDuration, type ClockRange } from './duration.js';
 import type { InferredBlock } from './blocks.js';
 import { isActivity, type Activity } from './taxonomy.js';
+import { appendTaskMarker } from './task-provenance.js';
 import { formatSheetDate, localDayKey } from './workday.js';
 
-export type EntryStatus = 'draft' | 'approved' | 'pushed';
+export type EntryStatus = 'draft' | 'approved' | 'pushed' | 'voided';
 
 export interface Entry {
   /** Local calendar day, YYYY-MM-DD. */
@@ -28,7 +29,7 @@ export interface Entry {
   /** Free text appended after the ranges, behind a " | ". */
   description?: string;
   status: EntryStatus;
-  /** Why the tool believed this, for anything inferred. Never pushed. */
+  /** Inference reasoning and task attribution history. Never pushed. */
   provenance?: string;
   /**
    * sourceIds of the signals this entry was inferred from. Kept so a discarded
@@ -41,6 +42,17 @@ export interface Entry {
    * Optional: not every entry belongs to a task.
    */
   taskId?: string;
+  /**
+   * Why a `pushed` entry was struck (`pushed → voided`, the only transition
+   * into this status). Required whenever `status === 'voided'`; absent
+   * otherwise. The row itself is never deleted — this is the audit trail.
+   */
+  voidReason?: string;
+  /**
+   * Id of the entry that already covers this one's work, when voiding because
+   * it duplicates another entry rather than because it was simply wrong.
+   */
+  supersededBy?: string;
 }
 
 /**
@@ -82,7 +94,7 @@ export function entryFromBlock(
     // so the mention is for the reviewer alone: it names where the task link
     // came from, so "why is this on #136?" is answerable at review time.
     entry.taskId = block.taskId;
-    entry.provenance = `${entry.provenance}, task #${block.taskId} via refs`;
+    entry.provenance = appendTaskMarker(entry.provenance, block.taskId, 'refs');
   }
   return entry;
 }
@@ -144,6 +156,9 @@ export function toSheetRow(
   };
 }
 
+/** What an entry with no work package costs; see `validateEntries`. */
+export type TaskPolicy = 'off' | 'warn' | 'error';
+
 export interface ValidationIssue {
   severity: 'error' | 'warning';
   message: string;
@@ -159,10 +174,23 @@ export interface ValidationIssue {
  */
 export function validateEntries(
   entries: readonly Entry[],
-  opts: { contractHoursRemaining?: number; maxDayMinutes?: number } = {},
+  opts: {
+    contractHoursRemaining?: number;
+    maxDayMinutes?: number;
+    /**
+     * What an entry with no work package costs. 'off' for a project that is not
+     * in OpenProject at all; 'warn' or 'error' where every hour must be
+     * attributed — a task-less push logs nothing to OpenProject.
+     */
+    taskPolicy?: TaskPolicy | ((projectKey: string) => TaskPolicy);
+  } = {},
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const maxDay = opts.maxDayMinutes ?? 10 * 60;
+  // A voided entry keeps its row for the audit trail, but it never counts
+  // toward totals, sanity-limit warnings, or overlap checks — that's the
+  // whole point of voiding rather than deleting it.
+  entries = entries.filter((e) => e.status !== 'voided');
 
   for (const e of entries) {
     if (!isActivity(e.activity)) {
@@ -183,6 +211,18 @@ export function validateEntries(
         message: `${e.day} ${e.activity}: ${e.minutes}m is not a multiple of 15, unlike every existing row`,
       });
     }
+  }
+
+  const policyOf = (key: string): TaskPolicy =>
+    typeof opts.taskPolicy === 'function' ? opts.taskPolicy(key) : (opts.taskPolicy ?? 'off');
+  for (const level of ['error', 'warn'] as const) {
+    const bare = entries.filter((e) => !e.taskId && policyOf(e.projectKey) === level);
+    if (bare.length === 0) continue;
+    const minutes = bare.reduce((s, e) => s + e.minutes, 0);
+    issues.push({
+      severity: level === 'error' ? 'error' : 'warning',
+      message: `${bare.length} entr${bare.length === 1 ? 'y has' : 'ies have'} no work package (${(minutes / 60).toFixed(2)}h) — nothing will be logged to OpenProject for ${bare.length === 1 ? 'it' : 'them'}; attach one with edit_entry/--task first`,
+    });
   }
 
   const byDayPerson = new Map<string, number>();

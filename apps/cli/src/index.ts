@@ -9,6 +9,7 @@ import {
   cmdApprove,
   cmdCancel,
   cmdCollect,
+  cmdDoctor,
   cmdDrop,
   cmdEdit,
   cmdLog,
@@ -17,6 +18,10 @@ import {
   cmdReconstruct,
   cmdReview,
   cmdSheet,
+  cmdCoverage,
+  cmdAttach,
+  cmdEnsureTimer,
+  cmdOpSync,
   cmdStart,
   cmdStatus,
   cmdStop,
@@ -29,13 +34,18 @@ import { bold, dim } from './format.js';
 const HELP = `${bold('hours')} — track what you did, for which project, and push it to the shared sheet
 
 ${bold('during the day')}
-  hours start <project> [activity]     start a timer  (-p/-a also work)
+  hours start <project> [activity]     start a timer  (-p/-a also work; --task <id> attaches a WP)
+  hours ensure-timer [--cwd <dir>] [--quiet]
+                                       start a timer for the cwd's project and branch's WP
+                                       unless one is running (made for a SessionStart hook)
   hours stop [activity] [--note "..."] stop it and save a draft entry
                                        (timers run per project; -p stops that project's timer)
   hours cancel [-p <project>]          throw a running timer away
   hours log <duration> <activity> -p <project> [-d <day>] [--note "..."] [--task <id>]
                                        log time you already spent
   hours status                         timers, today's entries, uncounted signals
+  hours doctor [--wait] [--timeout 60] collector readiness; --wait polls (5s steps, bounded) instead of sleeping
+  hours coverage [--days 7]            minutes with/without a work package, and the untasked entries
 
 ${bold('at 3 PM')}
   hours collect [--days 3]             sweep git, agent harnesses, editor saves
@@ -47,6 +57,8 @@ ${bold('at 3 PM')}
                        [--no-prompt]   approve without asking for missing notes
   hours unapprove <id...>              send approved entries back to draft
   hours push [--project <k>] [--day <d>] [--dry-run] [--yes]
+  hours attach <id> --task <wp>        set the WP on an entry with none (works after push)
+  hours op-sync [--day <d>] [--yes]    log OpenProject time for pushed entries that missed it
 
 ${bold('looking around')}
   hours task <id> [--refresh]          what a task has on it, both ledgers
@@ -65,10 +77,15 @@ type Handler = (args: ReturnType<typeof parseArgs>) => Promise<void>;
 
 const COMMANDS: Record<string, Handler> = {
   start: cmdStart,
+  'ensure-timer': cmdEnsureTimer,
   stop: cmdStop,
   cancel: cmdCancel,
   log: cmdLog,
   status: cmdStatus,
+  coverage: cmdCoverage,
+  doctor: cmdDoctor,
+  attach: cmdAttach,
+  'op-sync': cmdOpSync,
   collect: cmdCollect,
   reconstruct: cmdReconstruct,
   review: cmdReview,
@@ -103,7 +120,7 @@ async function main(): Promise<void> {
 }
 
 main()
-  .then(() => process.exit(0))
+  .then(() => process.exit(process.exitCode ?? 0))
   .catch((err: unknown) => {
     // Operational failures are messages, not stack traces — a missing --project
     // should read like advice. HOURS_DEBUG=1 restores the trace.
