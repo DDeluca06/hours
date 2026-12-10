@@ -119,6 +119,29 @@ describe('collectSessionSignals', () => {
     expect(first?.subject).toBe('fix the retry loop');
   });
 
+  it('attributes a worktree cwd and leaves a turn outside any repo unattributed', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'hours-claude-worktree-'));
+    const transcriptDir = join(fixture, 'projects', 'session');
+    const repo = join(fixture, 'repo');
+    const worktree = join(fixture, 'linked');
+    await mkdir(join(repo, '.git', 'worktrees', 'linked'), { recursive: true });
+    await mkdir(join(worktree, 'src'), { recursive: true });
+    await mkdir(transcriptDir, { recursive: true });
+    await writeFile(join(worktree, '.git'), `gitdir: ${repo}/.git/worktrees/linked\n`);
+    await writeFile(join(repo, '.git', 'worktrees', 'linked', 'gitdir'), `${join(worktree, '.git')}\n`);
+    await writeFile(join(transcriptDir, 'worktree.jsonl'), [
+      prompt('linked', '10:00:00', 'linked project', join(worktree, 'src')),
+      prompt('outside', '11:00:00', 'outside', fixture),
+    ].join('\n'));
+
+    const signals = await collectSessionSignals({
+      since,
+      projects: [{ key: 'repo', name: 'Repo', sheetTab: 'Hours', repoPaths: [repo] }],
+      root: join(fixture, 'projects'),
+    });
+    expect(signals.map((s) => s.projectKey)).toEqual(['repo', null]);
+  });
+
   it('survives a torn last line and non-JSON noise', async () => {
     // Asserted by the tests above returning at all — a transcript is appended to
     // while we read it, so a half-written line is the normal case, not a fault.

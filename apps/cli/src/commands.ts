@@ -12,10 +12,12 @@ import { createInterface } from 'node:readline/promises';
 import { promisify } from 'node:util';
 import { loadConfig, requirePushConfig, taskPolicyFor, type HoursConfig } from '@hours/config';
 import {
+  appendTaskMarker,
   collectNotes,
   clockStartInstant,
   formatClock,
   formatMinutesShort,
+  formatTaskAttribution,
   localDayKey,
   projectByKey,
   projectForPath,
@@ -213,6 +215,7 @@ export async function cmdLog(args: ParsedArgs): Promise<void> {
       );
     }
     entry.taskId = taskId;
+    entry.provenance = appendTaskMarker(entry.provenance, taskId, 'declared');
   }
 
   const [created] = await createEntries([entry]);
@@ -249,7 +252,7 @@ export async function cmdStart(args: ParsedArgs): Promise<void> {
     projectKey: project.key,
     ...(activity ? { activity } : {}),
     ...(note ? { note } : {}),
-    ...(taskId ? { taskId } : {}),
+    ...(taskId ? { taskId, taskSource: 'declared' } : {}),
   });
 
   if (replaced) {
@@ -315,7 +318,7 @@ export async function cmdEnsureTimer(args: ParsedArgs): Promise<void> {
 
   const { timer, created } = await ensureTimer({
     projectKey: project.key,
-    ...(taskId ? { taskId } : {}),
+    ...(taskId ? { taskId, taskSource: 'branch' } : {}),
     note: `auto-started in ${branch || cwd}`,
   });
   if (flagBool(args.flags, 'quiet')) return;
@@ -382,7 +385,12 @@ export async function cmdStop(args: ParsedArgs): Promise<void> {
   if (note) entry.description = note;
   // The timer carries its taskId forward, the same as the MCP stop — a task
   // attachment belongs to the work, not to the surface the timer stopped from.
-  if (stopped.taskId) entry.taskId = stopped.taskId;
+  if (stopped.taskId) {
+    entry.taskId = stopped.taskId;
+    if (stopped.taskSource) {
+      entry.provenance = appendTaskMarker(entry.provenance, stopped.taskId, stopped.taskSource);
+    }
+  }
 
   const [created] = await createEntries([entry]);
   console.log(green(`stopped after ${formatMinutesShort(stopped.minutes)}`));
@@ -625,11 +633,11 @@ export async function cmdCoverage(args: ParsedArgs): Promise<void> {
   const c = taskCoverage(await listEntries({ fromDay: localDayKey(since) }));
 
   const pct = Math.round(c.ratio * 100);
-  const head = `last ${n} day(s): ${formatMinutesShort(c.taskMinutes)} of ${formatMinutesShort(c.totalMinutes)} on a work package (${pct}%)`;
+  const head = `last ${n} day(s): ${formatMinutesShort(c.taskMinutes)} of ${formatMinutesShort(c.totalMinutes)} on a work package (${pct}%) · ${formatTaskAttribution(c)}`;
   console.log(c.ratio >= 1 ? green(head) : yellow(head));
   for (const d of c.byDay) {
     console.log(
-      `  ${d.day}  ${formatMinutesShort(d.taskMinutes)} / ${formatMinutesShort(d.totalMinutes)}`,
+      `  ${d.day}  ${formatMinutesShort(d.taskMinutes)} / ${formatMinutesShort(d.totalMinutes)} · ${formatTaskAttribution(d)}`,
     );
   }
   if (c.untasked.length) {

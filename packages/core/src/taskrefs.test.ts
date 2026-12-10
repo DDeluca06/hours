@@ -78,6 +78,16 @@ describe('parseTaskRefs — broadened shapes', () => {
 });
 
 describe('taskRefFromBranch — prefixes', () => {
+  it.each(['t3/1180-1190', 't3/wp-1180-1190', '1180-1190-x', 't3/work-packages-1180-1190', '2026-01-x'])(
+    'refuses ambiguous branches such as "%s"',
+    (branch) => expect(taskRefFromBranch(branch)).toBeNull(),
+  );
+
+  it.each(['136-fix-2-things', 't3/136-foo', 'feature/136-x'])(
+    'keeps the task on "%s"',
+    (branch) => expect(taskRefFromBranch(branch)).toBe('136'),
+  );
+
   it.each(['feat', 'bugfix', 'task', 'user/kristian', 'kristian', 'refactor'])(
     'strips the "%s/" prefix',
     (prefix) => {

@@ -63,6 +63,8 @@ model Timer {
   /// OpenProject work package id the running timer will log against ("136").
   /// Null when no task was chosen at start.
   taskId     String?
+  /// How the task was chosen: "declared", "branch", or null for legacy timers.
+  taskSource String?
   startedAt  DateTime
   stoppedAt  DateTime?
   /// The project key while running, null once stopped — always in step with

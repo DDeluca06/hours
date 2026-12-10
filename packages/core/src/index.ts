@@ -9,3 +9,4 @@ export * from './taskrefs.js';
 export * from './invoice.js';
 export * from './tax.js';
 export * from './coverage.js';
+export * from './task-provenance.js';

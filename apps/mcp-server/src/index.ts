@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { applyEntryEdits, type EditDeps } from './edit-entries.js';
 import { loadConfig, requirePushConfig, taskPolicyFor } from '@hours/config';
 import {
+  appendTaskMarker,
   billableHours,
   clockStartInstant,
   computeInvoice,
@@ -25,6 +26,7 @@ import {
   estimateTax,
   formatClockRanges,
   formatMinutesShort,
+  formatTaskAttribution,
   taskCoverage,
   formatUsd,
   localDayKey,
@@ -768,7 +770,10 @@ server.registerTool(
         provenance: 'logged via MCP',
       };
       if (note) entry.description = note;
-      if (taskId !== undefined) entry.taskId = taskId;
+      if (taskId !== undefined) {
+        entry.taskId = taskId;
+        entry.provenance = appendTaskMarker(entry.provenance, taskId, 'declared');
+      }
       if (startClock) {
         const { parseClockToken } = await import('@hours/core');
         const startMin = parseClockToken(startClock);
@@ -824,7 +829,7 @@ server.registerTool(
         projectKey: p.key,
         ...(resolved ? { activity: resolved } : {}),
         ...(note ? { note } : {}),
-        ...(taskId ? { taskId } : {}),
+        ...(taskId ? { taskId, taskSource: 'declared' } : {}),
       });
       return text(
         [
@@ -927,7 +932,12 @@ server.registerTool(
     if (description) entry.description = description;
     // The timer carries its taskId forward when the entry is created — a task
     // attachment belongs to the work, not to the stop.
-    if (stopped.taskId) entry.taskId = stopped.taskId;
+    if (stopped.taskId) {
+      entry.taskId = stopped.taskId;
+      if (stopped.taskSource) {
+        entry.provenance = appendTaskMarker(entry.provenance, stopped.taskId, stopped.taskSource);
+      }
+    }
 
     const [created] = await createEntries([entry]);
     return text(
@@ -975,10 +985,10 @@ server.registerTool(
     const c = taskCoverage(entries);
     const pct = (r: number) => `${Math.round(r * 100)}%`;
     const lines = [
-      `last ${n} day(s): ${formatMinutesShort(c.taskMinutes)} of ${formatMinutesShort(c.totalMinutes)} on a work package (${pct(c.ratio)})`,
+      `last ${n} day(s): ${formatMinutesShort(c.taskMinutes)} of ${formatMinutesShort(c.totalMinutes)} on a work package (${pct(c.ratio)}) · ${formatTaskAttribution(c)}`,
       ...c.byDay.map(
         (d) =>
-          `  ${d.day}  ${formatMinutesShort(d.taskMinutes)} / ${formatMinutesShort(d.totalMinutes)}`,
+          `  ${d.day}  ${formatMinutesShort(d.taskMinutes)} / ${formatMinutesShort(d.totalMinutes)} · ${formatTaskAttribution(d)}`,
       ),
     ];
     if (c.untasked.length) {

@@ -73,6 +73,8 @@ export function taskRefFromBranch(subject: string): string | null {
   // `wp-`); every segment before it must be a plain word prefix.
   for (let i = 0; i < Math.min(segments.length, 3); i++) {
     const seg = segments[i] ?? '';
+    // A leading numeric range names several packages, so it cannot identify one task.
+    if (/^(?:wp[-_]?)?\d+[-_]\d+(?:[-_]|$)/i.test(seg)) return null;
     const m = seg.match(/^(?:wp[-_]?)?(\d+)(?:[-_]|$)/i);
     if (m?.[1]) {
       const id = m[1];

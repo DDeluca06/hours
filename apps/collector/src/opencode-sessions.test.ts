@@ -6,7 +6,7 @@
 // only measured turn duration any harness hands us directly.
 
 import { mkdtempSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import Database from 'better-sqlite3';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -252,5 +252,56 @@ describe('collectOpenCodeSignals — store selection', () => {
     // so compare the underlying at-times rather than the ids.
     const ats = (sigs: { at: Date }[]) => sigs.map((s) => s.at.getTime()).sort();
     expect(ats(dbSignals)).toEqual(ats(legacySignals));
+  });
+});
+
+describe('collectOpenCodeSignals — worktrees', () => {
+  it('attributes the legacy session directory, legacy message cwd and SQLite paths', async () => {
+    const fixture = join(root, 'worktree-fixture');
+    const repo = join(fixture, 'repo');
+    const worktree = join(fixture, 'linked');
+    const storage = join(fixture, 'storage');
+    const sessionDir = join(storage, 'session', 'global');
+    const messageDir = join(storage, 'message', 'ses_live');
+    const projects = [{ key: 'repo', name: 'Repo', sheetTab: 'Hours', repoPaths: [repo] }];
+    await mkdir(join(repo, '.git', 'worktrees', 'linked'), { recursive: true });
+    await mkdir(join(worktree, 'src'), { recursive: true });
+    await mkdir(sessionDir, { recursive: true });
+    await mkdir(messageDir, { recursive: true });
+    await writeFile(join(worktree, '.git'), `gitdir: ${repo}/.git/worktrees/linked\n`);
+    await writeFile(join(repo, '.git', 'worktrees', 'linked', 'gitdir'), `${join(worktree, '.git')}\n`);
+
+    const cwd = join(worktree, 'src');
+    const time = { created: ms('10:00:00'), updated: ms('10:40:00') };
+    const messages = [
+      { id: 'msg_user', role: 'user', time },
+      { id: 'msg_asst', role: 'assistant', time, path: { cwd } },
+      { id: 'msg_junk', role: 'assistant', time, path: { cwd: fixture } },
+    ];
+    await writeFile(join(sessionDir, 'ses_live.json'), JSON.stringify({ id: 'ses_live', directory: cwd, time }));
+    for (const message of messages) {
+      await writeFile(join(messageDir, `${message.id}.json`), JSON.stringify(message));
+    }
+    const legacy = await collectOpenCodeSignals({ since, projects, root: storage, dbPath: join(fixture, 'missing.db') });
+
+    const fixtureDbPath = join(fixture, 'opencode.db');
+    await copyFile(dbPath, fixtureDbPath);
+    const db = new Database(fixtureDbPath);
+    try {
+      db.prepare("UPDATE session_v2 SET directory = ? WHERE id = 'ses_live'").run(cwd);
+      const update = db.prepare('UPDATE session_message SET data = ? WHERE id = ?');
+      for (const message of messages) update.run(JSON.stringify(message), message.id);
+    } finally {
+      db.close();
+    }
+    const sqlite = await collectOpenCodeSignals({ since, projects, dbPath: fixtureDbPath });
+
+    for (const signals of [legacy, sqlite]) {
+      expect(Object.fromEntries(signals.map((s) => [s.sourceId, s.projectKey]))).toEqual({
+        'opencode:ses_live:msg_user': 'repo',
+        'opencode:ses_live:msg_asst': 'repo',
+        'opencode:ses_live:msg_junk': null,
+      });
+    }
   });
 });

@@ -5,9 +5,9 @@
 // guards on top of the schema, not the schema itself.
 
 import './entries.test-env.js';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Entry } from '@hours/core';
-import { prisma } from './client.js';
+import { prisma, withBusyRetry } from './client.js';
 import {
   attachTaskToPushed,
   createEntries,
@@ -17,6 +17,11 @@ import {
   updateEntry,
   voidEntry,
 } from './entries.js';
+
+vi.mock('./client.js', async (importOriginal) => {
+  const client = await importOriginal<typeof import('./client.js')>();
+  return { ...client, withBusyRetry: vi.fn(client.withBusyRetry) };
+});
 
 const CREATE_ENTRY_TABLE = `
   CREATE TABLE IF NOT EXISTS "Entry" (
@@ -154,13 +159,49 @@ describe('logVoid', () => {
   });
 });
 
+describe('updateEntry task attribution', () => {
+  it('updates and clears the task with its provenance', async () => {
+    const [entry] = await createEntries([{
+      ...pushedEntry, status: 'approved', taskId: '5', provenance: 'inferred, task #5 via refs',
+    }]);
+    const changed = await updateEntry(entry!.id, { taskId: '8' });
+    expect(changed.taskId).toBe('8');
+    expect(changed.provenance).toBe('inferred, task #5 via refs; task #8 set manually');
+
+    const cleared = await updateEntry(entry!.id, { taskId: null });
+    expect(cleared.taskId).toBeUndefined();
+    expect(cleared.provenance).toBe('inferred, task #5 via refs; task #8 set manually; task cleared manually');
+  });
+
+  it('preserves provenance when the supplied task id is unchanged', async () => {
+    const [entry] = await createEntries([{
+      ...pushedEntry, status: 'draft', taskId: '5', provenance: 'inferred, task #5 via refs',
+    }]);
+    const updated = await updateEntry(entry!.id, { taskId: '5' });
+    expect(updated.provenance).toBe(entry!.provenance);
+  });
+
+  it('rejects a stale task edit without overwriting the winning task or provenance', async () => {
+    const [entry] = await createEntries([{ ...pushedEntry, status: 'draft' }]);
+    // Let the competing edit commit between this edit's read and write.
+    vi.mocked(withBusyRetry).mockImplementationOnce(async (operation) => {
+      await updateEntry(entry!.id, { taskId: '6' });
+      return operation();
+    });
+    await expect(updateEntry(entry!.id, { taskId: '7' })).rejects.toThrow(/changed underneath/);
+    expect(await getEntry(entry!.id)).toMatchObject({ taskId: '6', provenance: 'task #6 set manually' });
+  });
+});
+
 describe('attachTaskToPushed', () => {
   it('sets taskId on a pushed entry that has none, and nothing else', async () => {
-    const [entry] = await createEntries([pushedEntry]);
+    const [entry] = await createEntries([{ ...pushedEntry, provenance: 'logged via MCP' }]);
+    await expect(updateEntry(entry!.id, { taskId: '136' })).rejects.toThrow(/already in the sheet/);
     const updated = await attachTaskToPushed(entry!.id, '136');
     expect(updated.taskId).toBe('136');
     expect(updated.status).toBe('pushed');
     expect(updated.minutes).toBe(pushedEntry.minutes);
+    expect(updated.provenance).toBe('logged via MCP');
   });
 
   it('refuses to re-point an entry that already has a task', async () => {

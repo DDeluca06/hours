@@ -33,6 +33,7 @@
 //     bank the old timer and leave nothing running.
 // ---------------------------------------------------------------------------
 
+import type { TimerTaskSource } from '@hours/core';
 import { prisma, TX_OPTIONS, withBusyRetry } from './client.js';
 import type { PrismaClient } from '../generated/client/client.js';
 
@@ -49,6 +50,7 @@ export interface OpenTimer {
   note: string | null;
   /** OpenProject work package id the timer will log against; null when none was chosen. */
   taskId: string | null;
+  taskSource: TimerTaskSource | null;
   startedAt: Date;
 }
 
@@ -63,6 +65,7 @@ interface TimerRow {
   activity: string | null;
   note: string | null;
   taskId: string | null;
+  taskSource: string | null;
   startedAt: Date;
 }
 
@@ -73,6 +76,7 @@ function toOpen(row: TimerRow): OpenTimer {
     activity: row.activity,
     note: row.note,
     taskId: row.taskId,
+    taskSource: row.taskSource === 'declared' || row.taskSource === 'branch' ? row.taskSource : null,
     startedAt: row.startedAt,
   };
 }
@@ -179,6 +183,7 @@ export async function startTimer(args: {
   activity?: string;
   note?: string;
   taskId?: string;
+  taskSource?: TimerTaskSource;
   at?: Date;
 }): Promise<StartedTimer> {
   const at = args.at ?? new Date();
@@ -202,6 +207,7 @@ export async function startTimer(args: {
             activity: args.activity ?? null,
             note: args.note ?? null,
             taskId: args.taskId ?? null,
+            taskSource: args.taskId ? (args.taskSource ?? null) : null,
             startedAt: at,
             // The unique index on openKey scopes to one open timer per
             // project: this row carries its project key there.
@@ -249,6 +255,7 @@ export async function ensureTimer(args: {
   activity?: string;
   note?: string;
   taskId?: string;
+  taskSource?: TimerTaskSource;
   at?: Date;
 }): Promise<EnsuredTimer> {
   const at = args.at ?? new Date();
@@ -265,6 +272,7 @@ export async function ensureTimer(args: {
             activity: args.activity ?? null,
             note: args.note ?? null,
             taskId: args.taskId ?? null,
+            taskSource: args.taskId ? (args.taskSource ?? null) : null,
             startedAt: at,
             openKey: args.projectKey,
           },

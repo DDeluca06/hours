@@ -158,6 +158,26 @@ same branch produces one draft with `taskId 136` and a provenance line naming th
 Acceptance: CLI parity with the MCP tools; `hours tasks` is the end-of-week "what had hours
 on it" report.
 
+## Work-package coverage
+
+`hours coverage` and `wp_coverage` report on-WP minutes by attribution source
+overall and per day. Voided entries are excluded. The source comes from the
+exact trailing marker in local entry provenance.
+
+| Trailing marker | Classification |
+| --- | --- |
+| `task #<id> via refs` | Detected from signal references during reconstruction |
+| `task #<id> branch` | Detected when CLI auto-start used the branch name |
+| `task #<id> declared` | Declared by an explicit task id at log or timer start |
+| `task #<id> set manually` | Manually set by an edit or an attach to a draft or approved entry |
+| `task cleared manually` | No task while the task id is empty |
+
+A trailing marker with a different task id is treated as manual. Old inference
+provenance ending in `, task #<id> via refs` still counts as detected. A task's
+attribution is unknown when no trailing marker names a task. This includes
+legacy timer and log entries, timers started before task source was recorded,
+and the task-only attach to a pushed entry, which leaves its provenance intact.
+
 ## Open questions
 
 - **Budgets** (`estimatedTime`) are cached for display but not part of detection. If a task

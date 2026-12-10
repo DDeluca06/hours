@@ -40,6 +40,7 @@ import {
   type ProjectDef,
   type Signal,
 } from '@hours/core';
+import { resolveWorktreePath } from './worktrees.js';
 
 export const SESSIONS_ROOT = join(homedir(), '.claude', 'projects');
 
@@ -143,7 +144,9 @@ async function collectFromFile(
         // lines misattributed to whatever prompt came next.
         if (stamp < since) continue;
 
-        const project = projectForPath(d.cwd as string, projects);
+        const cwd = d.cwd as string;
+        const project = projectForPath(cwd, projects) ??
+          projectForPath(resolveWorktreePath(cwd, projects), projects);
         const subject = summarizePrompt(turnText(d.message?.content));
         open = {
           sourceId: `claude:${d.sessionId ?? 'unknown'}:${d.uuid as string}`,

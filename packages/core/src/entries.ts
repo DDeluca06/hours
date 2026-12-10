@@ -11,6 +11,7 @@
 import { formatClockRanges, formatMinutesAsDuration, type ClockRange } from './duration.js';
 import type { InferredBlock } from './blocks.js';
 import { isActivity, type Activity } from './taxonomy.js';
+import { appendTaskMarker } from './task-provenance.js';
 import { formatSheetDate, localDayKey } from './workday.js';
 
 export type EntryStatus = 'draft' | 'approved' | 'pushed' | 'voided';
@@ -28,7 +29,7 @@ export interface Entry {
   /** Free text appended after the ranges, behind a " | ". */
   description?: string;
   status: EntryStatus;
-  /** Why the tool believed this, for anything inferred. Never pushed. */
+  /** Inference reasoning and task attribution history. Never pushed. */
   provenance?: string;
   /**
    * sourceIds of the signals this entry was inferred from. Kept so a discarded
@@ -93,7 +94,7 @@ export function entryFromBlock(
     // so the mention is for the reviewer alone: it names where the task link
     // came from, so "why is this on #136?" is answerable at review time.
     entry.taskId = block.taskId;
-    entry.provenance = `${entry.provenance}, task #${block.taskId} via refs`;
+    entry.provenance = appendTaskMarker(entry.provenance, block.taskId, 'refs');
   }
   return entry;
 }

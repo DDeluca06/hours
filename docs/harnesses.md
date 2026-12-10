@@ -87,6 +87,15 @@ match a registered repo path, so the failure mode is a missing attribution,
 not a wrong one — and review catches the rest. Turn it off with
 `HOURS_OPENCODE_REMAP_HOME=0`.
 
+### Linked Git worktrees
+
+Claude Code and OpenCode check configured project paths first. When a path is
+outside those paths, the collector follows the worktree's `.git` file to its
+common repository and applies the same longest-prefix match across configured
+`repoPaths`. A deleted worktree with no direct match stays unattributed.
+Stored signals keep their original `projectKey`, so this only affects signals
+first recorded in a new sweep.
+
 ### Editors — `apps/collector/src/editor-history.ts`
 
 VS Code and every fork of it (VSCodium, Cursor, Windsurf, …) keep a local history

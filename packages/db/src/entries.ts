@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from 'node:crypto';
-import { canonicalActivity, type ClockRange, type Entry, type EntryStatus } from '@hours/core';
+import { appendTaskMarker, canonicalActivity, type ClockRange, type Entry, type EntryStatus } from '@hours/core';
 import { prisma, TX_OPTIONS, withBusyRetry } from './client.js';
 import { releaseSignals } from './signals.js';
 
@@ -172,13 +172,25 @@ export async function updateEntry(id: string, patch: EntryPatch): Promise<Stored
   if (patch.projectKey !== undefined) data['projectKey'] = patch.projectKey;
   if (patch.day !== undefined) data['day'] = patch.day;
   if (patch.person !== undefined) data['person'] = patch.person;
-  if (patch.taskId !== undefined) data['taskId'] = patch.taskId;
+  if (patch.taskId !== undefined) {
+    data['taskId'] = patch.taskId;
+    if (patch.taskId !== existing.taskId) {
+      data['provenance'] = appendTaskMarker(existing.provenance, patch.taskId, 'manual');
+    }
+  }
 
-  // Conditional on the state the checks above were made against: another
-  // process could have pushed this entry in between, and an unguarded update
-  // would edit a row that is already in the sheet.
+  // Another process could claim a push or change the task after the read.
+  // Compare provenance too so a task changed away and back keeps its history.
   const { count } = await withBusyRetry(() =>
-    prisma.entry.updateMany({ where: { id, status: existing.status }, data }),
+    prisma.entry.updateMany({
+      where: {
+        id,
+        status: { equals: existing.status, in: ['draft', 'approved'] },
+        OR: [{ pushLeaseAt: null }, { pushLeaseAt: { lt: staleLeaseCutoff() } }],
+        ...(patch.taskId !== undefined ? { taskId: existing.taskId, provenance: existing.provenance } : {}),
+      },
+      data,
+    }),
   );
   if (count === 0) {
     throw new Error(`entry ${id} changed underneath the edit — re-read it and try again`);

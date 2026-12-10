@@ -7,7 +7,7 @@
 import './timers.test-env.js';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { prisma } from './client.js';
-import { cancelTimer, openTimers, startTimer, stopTimer } from './timers.js';
+import { cancelTimer, ensureTimer, openTimers, startTimer, stopTimer } from './timers.js';
 
 const CREATE_TIMER_TABLE = `
   CREATE TABLE IF NOT EXISTS "Timer" (
@@ -16,6 +16,7 @@ const CREATE_TIMER_TABLE = `
     "activity" TEXT,
     "note" TEXT,
     "taskId" TEXT,
+    "taskSource" TEXT,
     "startedAt" DATETIME NOT NULL,
     "stoppedAt" DATETIME,
     "openKey" TEXT,
@@ -36,6 +37,16 @@ beforeEach(async () => {
 });
 
 describe('startTimer', () => {
+  it('carries declared, branch and legacy timer attribution through stop', async () => {
+    await startTimer({ projectKey: 'lp', taskId: '5', taskSource: 'declared' });
+    await ensureTimer({ projectKey: 'north10', taskId: '8', taskSource: 'branch' });
+    await startTimer({ projectKey: 'legacy', taskId: '9' });
+
+    expect(await stopTimer({ projectKey: 'lp' })).toMatchObject({ taskId: '5', taskSource: 'declared' });
+    expect(await stopTimer({ projectKey: 'north10' })).toMatchObject({ taskId: '8', taskSource: 'branch' });
+    expect(await stopTimer({ projectKey: 'legacy' })).toMatchObject({ taskId: '9', taskSource: null });
+  });
+
   it('runs timers on different projects side by side', async () => {
     const first = await startTimer({ projectKey: 'lp', at: at('2026-08-14T09:00:00Z') });
     const second = await startTimer({ projectKey: 'north10', at: at('2026-08-14T10:00:00Z') });

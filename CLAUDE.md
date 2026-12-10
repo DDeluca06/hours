@@ -33,7 +33,7 @@ passed to `PrismaClient` (runtime), **not** in the schema's `datasource` block. 
 ```bash
 pnpm install
 pnpm db:generate && pnpm db:push     # from the repo root
-pnpm test                            # 461 tests
+pnpm test                            # 509 tests
 pnpm -r typecheck
 pnpm lint
 
@@ -179,6 +179,22 @@ Discovered at runtime, never hard-coded, because the tabs disagree with each oth
 - A missing harness or editor store is empty, not an error: each source is wrapped on its own
   in `sweep`, because a machine with one of the three installed is the normal case.
 - Adding a project needs no code change — it goes in `hours.config.json`.
+- **T3 worktrees.** Agents launched from T3 Code run in git worktrees under
+  `~/.t3/worktrees/<Project>/t3-*/`, which never match a watched `repoPaths` entry.
+  `resolveWorktreePath` (`apps/collector/src/worktrees.ts`) tries the direct match first, then
+  follows the worktree's `.git` file to its main repo — only if the admin dir's `gitdir`
+  back-link agrees. A deleted or pruned worktree stays unattributed; never guess from a
+  directory name. Stored signals keep their original `projectKey` (no backfill).
+- **Where a task came from is stamped in `Entry.provenance`** as an exact trailing marker
+  (`task #N via refs` / `branch` / `declared` / `set manually`, or `task cleared manually`;
+  constants in `packages/core/src/task-provenance.ts`). `wp_coverage` and `hours coverage` split
+  on-WP time into detected / declared / manual / unknown from those markers. Legacy and
+  pushed-attach entries carry no marker and read `unknown` — do not guess them into a bucket.
+  Anything that sets a `taskId` must stamp its marker in the same write (invariant 8).
+- `Timer.taskSource` (nullable: `declared` | `branch`) records how a timer got its task so the
+  stop path can stamp the right marker. After pulling a change that touches
+  `packages/db/prisma/schema.prisma`, run `pnpm db:generate && pnpm db:push` from the repo root
+  *before* restarting the collector or MCP servers, or Prisma errors on the missing column.
 
 ## Related
 
